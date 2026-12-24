@@ -12,10 +12,10 @@ class Venice {
   }
 
   // Puts code blocks into a chat, starts the userscript and opens its panel.
-  async open(blocks, { panel = true } = {}) {
+  async open(blocks, { panel = true, script = USERSCRIPT } = {}) {
     await this.page.goto('https://venice.ai/chat');
     await this.add(blocks);
-    await this.page.addScriptTag({ content: USERSCRIPT });
+    await this.page.addScriptTag({ content: script });
     if (panel) await this.ui('launcher').click();
   }
 

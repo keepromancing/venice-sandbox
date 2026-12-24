@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Venice Live Code Sandbox
 // @namespace    local.venice.sandbox
-// @version      1.3.0
+// @version      1.4.0
 // @description  Sandboxed live preview drawer (including interactive Node CLI terminal) for code blocks on venice.ai
 // @match        https://venice.ai/*
 // @match        https://*.venice.ai/*
@@ -365,6 +365,28 @@
     return wanted.map((name) => name.replace(/^[#.]/, '')).some((name) => !/^(?:app|root|body|html|head)$/.test(name) && !own.includes(name));
   }
 
+  // A message to paste back to Venice: the error, and the lines of code it points at.
+  function errorReport({ title, lang, code }, errors) {
+    const lines = code.split('\n');
+    // What stopped the code says more than what it logged on the way.
+    const error = errors.find((text) => /^(?:Uncaught|Unhandled|Syntax error|\w*Error:)/.test(text)) || errors[0];
+    const place = /\bline (\d+)|\((\d+):\d+\)/.exec(error);
+    const line = place ? Number(place[1] || place[2]) : 0;
+    const parts = [`I ran your code "${title}" (${lang}, ${lines.length} lines) and got this error:`, `\`\`\`\n${error}\n\`\`\``];
+    if (line >= 1 && line <= lines.length) {
+      const from = Math.max(1, line - 3);
+      const to = Math.min(lines.length, line + 2);
+      const around = lines.slice(from - 1, to).map((text, i) => {
+        const number = from + i;
+        return `${number === line ? '>' : ' '} ${String(number).padStart(String(to).length)} | ${text.slice(0, 200)}`.trimEnd();
+      });
+      const hint = /^(?:Uncaught )?Syntax ?error/i.test(error) ? ', but the mistake can be just before it' : '';
+      parts.push(`It points at line ${line}${hint}:`, `\`\`\`\n${around.join('\n')}\n\`\`\``);
+    }
+    parts.push('Please fix it and send me the complete code again.');
+    return parts.join('\n\n');
+  }
+
   function looksTailwind(code) {
     const attrs = code.match(/class(?:Name)?\s*=\s*["'`][^"'`]*["'`]/g);
     if (!attrs) return false;
@@ -568,8 +590,13 @@
       const batch = { lines, skipped };
       lines = [];
       size = skipped = timer = 0;
-      if (window.__vcsPrint) window.__vcsPrint(batch.lines, batch.skipped);
-      else send({ type: 'console', ...batch });
+      if (!window.__vcsPrint) {
+        send({ type: 'console', ...batch });
+        return;
+      }
+      window.__vcsPrint(batch.lines, batch.skipped);
+      const errors = batch.lines.filter(([level]) => level === 'error');
+      if (errors.length) send({ type: 'errors', lines: errors });
     }
 
     function print(level, text) {
@@ -749,7 +776,7 @@
       }
       if (part.type !== 'mark') return;
       if (text === ';' && inside) (inside.stops = inside.stops || []).push(part);
-      if (text === ')' && !part.open) edits.broken = true;
+      if (/[)\]}]/.test(text) && !part.open) edits.broken = true;
       if (text === ')' && part.open) {
         const head = headOf(part.open);
         if (head === 'while') edits.push([part.open.at + 1, `${CHECK},`]);
@@ -771,7 +798,7 @@
       while (/^(?:space|comment)$/.test(parts[next].type)) next += 1;
       if (parts[next].type !== 'string') edits.push([at + 1, `${CHECK};`]); // 'use strict' has to stay first
     });
-    if (edits.broken) return code;
+    if (edits.broken) return code; // so that the browser's complaint is about the code itself
 
     let out = '';
     let done = 0;
@@ -844,7 +871,7 @@
     if (!window.React || !window.ReactDOM || !window.Babel) {
       const reason = 'React or Babel could not be downloaded from unpkg.com. Check your connection, or whether an ad blocker is blocking that site.';
       showProblem("This preview couldn't load", reason);
-      console.error(reason);
+      console.warn(reason); // not an error, because the code can't help it
       return;
     }
 
@@ -1292,6 +1319,14 @@
   ${installBrake}
   installBrake();
 
+  var told = 0;
+  function showError(text) {
+    writeOut(text + '\\n', '#ff9d9d');
+    if (told >= 20) return; // the panel only needs the first few
+    told += 1;
+    try { parent.postMessage({ __vcs: 1, type: 'errors', lines: [['error', text]] }, '*'); } catch (e) {}
+  }
+
   function makeEmitter() {
     var map = {};
     var em = {
@@ -1559,14 +1594,15 @@
         }
       }
     } catch (err) {
-      if (!(err && err.__vcsExit)) writeOut(formatLog([err]) + '\\n', '#ff9d9d');
+      if (!(err && err.__vcsExit)) showError(formatLog([err]));
     }
     if (!closed && !exited) input.focus();
   });
 
   wrapConsole(function (level, text) {
     if (level === 'clear') clearScreen();
-    else writeOut(text + '\\n', { error: '#ff9d9d', warn: '#ffd68a', info: '#93c5fd' }[level]);
+    else if (level === 'error') showError(text);
+    else writeOut(text + '\\n', { warn: '#ffd68a', info: '#93c5fd' }[level]);
   });
   var printError = console.error;
   console.error = function (e) {
@@ -1575,11 +1611,11 @@
 
   window.addEventListener('error', function (e) {
     if (e.error && e.error.__vcsExit) { e.preventDefault(); return; }
-    writeOut(formatCrash(e) + '\\n', '#ff9d9d');
+    showError(formatCrash(e));
   });
   window.addEventListener('unhandledrejection', function (e) {
     if (e.reason && e.reason.__vcsExit) { e.preventDefault(); return; }
-    writeOut('Unhandled rejection: ' + formatLog([e.reason]) + '\\n', '#ff9d9d');
+    showError('Unhandled rejection: ' + formatLog([e.reason]));
   });
 
   var mod = { exports: {} };
@@ -1590,7 +1626,7 @@
       .then(function () { return userFn(mod.exports, req, mod, 'script.js', '/', proc); })
       .catch(function (err) {
         if (err && err.__vcsExit) return;
-        writeOut(formatLog([err]) + '\\n', '#ff9d9d');
+        showError(formatLog([err]));
       });
   };
 })();
@@ -1729,7 +1765,13 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     border-radius: 5px; padding: 4px 8px; font-size: 11.5px; cursor: pointer; white-space: nowrap;
   }
   .btn:hover { background: #2a3040; color: #fff; }
+  #btn-error { background: #3a1a20; border-color: #7f3640; color: #ffc2c2; }
+  #btn-error:hover { background: #55242c; color: #fff; }
   #btn-close { margin-left: auto; }
+  @media (max-width: 768px) {
+    .bar { column-gap: 4px; }
+    .btn { padding: 4px 7px; }
+  }
   .notice {
     padding: 7px 10px; background: #2b2110; border-bottom: 1px solid #574218;
     color: #ffd68a; font-size: 12px; line-height: 1.4; flex: 0 0 auto;
@@ -1767,6 +1809,7 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     <button class="btn" id="btn-copy" title="Copy raw source">Copy</button>
     <button class="btn" id="btn-save" title="Download file">Save .html</button>
     <button class="btn" id="btn-full">Full screen</button>
+    <button class="btn" id="btn-error" title="Copy the error and the lines around it, to paste back to Venice" hidden>Copy error</button>
     <button class="btn" id="btn-close" title="Close">✕</button>
   </div>
   <div class="notice" id="notice" hidden></div>
@@ -1787,6 +1830,7 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
   const elCopy = shadow.getElementById('btn-copy');
   const elSave = shadow.getElementById('btn-save');
   const elFull = shadow.getElementById('btn-full');
+  const elError = shadow.getElementById('btn-error');
   const elClose = shadow.getElementById('btn-close');
   const FULL_KEY = 'venice-sandbox-full';
   const elNotice = shadow.getElementById('notice');
@@ -1797,6 +1841,7 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
 
   let blocks = [];
   let known = new Map();
+  let errors = []; // the first few from the preview that is open
   let activeIndex = -1;
   let loadedIndex = -1;
   let loadedCode = '';
@@ -1850,9 +1895,11 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
       showNotice('');
       return;
     }
-    if (d.type === 'console' && Array.isArray(d.lines)) {
-      showLines(d.lines.filter(Array.isArray).slice(-1000), Number(d.skipped) || 0);
-    }
+    if (!Array.isArray(d.lines)) return;
+    const lines = d.lines.filter(Array.isArray).slice(-1000);
+    if (d.type === 'console') showLines(lines, Number(d.skipped) || 0);
+    errors = [...errors, ...lines.filter(([level]) => level === 'error').map(([, text]) => String(text))].slice(0, 20);
+    elError.hidden = !errors.length;
   });
 
   function readBlock(codeEl, pre, code) {
@@ -1924,6 +1971,8 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     else next.removeAttribute('srcdoc');
     elFrame.replaceWith(next);
     elFrame = next;
+    errors = [];
+    elError.hidden = true;
     if (!doc) loadedIndex = -1;
   }
 
@@ -2056,17 +2105,21 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     renderActive(true);
   });
 
-  elCopy.addEventListener('click', async () => {
-    const block = blocks[activeIndex];
-    if (!block) return;
+  async function copy(text, button, label) {
     try {
-      await navigator.clipboard.writeText(block.code);
-      elCopy.textContent = 'Copied';
-      setTimeout(() => { elCopy.textContent = 'Copy'; }, 1200);
+      await navigator.clipboard.writeText(text);
+      button.textContent = 'Copied';
+      setTimeout(() => { button.textContent = label; }, 1200);
     } catch {
       showNotice('Clipboard access was blocked by the browser.');
     }
+  }
+
+  elCopy.addEventListener('click', () => {
+    if (blocks[activeIndex]) copy(blocks[activeIndex].code, elCopy, 'Copy');
   });
+
+  elError.addEventListener('click', () => copy(errorReport({ ...blocks[loadedIndex], code: loadedCode }, errors), elError, 'Copy error'));
 
   elSave.addEventListener('click', () => {
     const block = blocks[activeIndex];
