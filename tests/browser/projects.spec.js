@@ -33,7 +33,7 @@ const RUNS = {
   'page-with-json': [/Mug: \$9\s+Tee: \$19/],
   pairs: [/dots/, null, ['.dots', 'rgb(0, 1, 1)']],
   'piece-of-script': [/Hello Mo/, async (preview) => { await preview.fill('#name', 'Mo'); await preview.click('#greet'); }],
-  'plain-modules': [/Score: 5/, click('#click'), ['#score', 'rgb(5, 6, 7)']],
+  'plain-modules': [/Score: 5/, async (preview) => { await preview.getByText('Score: 0').waitFor(); await preview.click('#click'); }, ['#score', 'rgb(5, 6, 7)']],
   'quiz-with-json': [/Score: 2 \/ 2/, press('4', 'Paris')],
   'react-vite': [/Next player: O/, click('.square >> nth=0'), ['.square >> nth=0', 'rgb(1, 2, 3)']],
   'react-without-names': [/9s left/, click('button')],
