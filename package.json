@@ -1,0 +1,20 @@
+{
+  "name": "venice-sandbox",
+  "private": true,
+  "description": "Tests for the Venice Live Code Sandbox userscript. The script itself needs none of this.",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@babel/standalone": "7.29.9",
+    "@playwright/test": "1.66.1",
+    "acorn": "8.19.2",
+    "d3": "7.9.0",
+    "jquery": "3.7.1",
+    "lodash": "4.17.21",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "test262-parser-tests": "0.0.5",
+    "three": "0.180.0"
+  }
+}
