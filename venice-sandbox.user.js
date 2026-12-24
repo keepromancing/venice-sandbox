@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Venice Live Code Sandbox
 // @namespace    local.venice.sandbox
-// @version      1.2.1
+// @version      1.2.2
 // @description  Sandboxed live preview drawer (including interactive Node CLI terminal) for code blocks on venice.ai
 // @match        https://venice.ai/*
 // @match        https://*.venice.ai/*
@@ -20,71 +20,6 @@
     '<script crossorigin src="https://unpkg.com/@babel/standalone@7.29.9/babel.min.js"><\/script>';
 
   const TAILWIND_CDN = '<script src="https://cdn.tailwindcss.com/3.4.17"><\/script>';
-
-  const CONSOLE_SHIM = `<script>
-(function () {
-  function ser(a) {
-    try {
-      if (a instanceof Error) return a.stack || (a.name + ': ' + a.message);
-      if (typeof a === 'string') return a;
-      if (typeof a === 'undefined') return 'undefined';
-      if (typeof a === 'function') return '[Function ' + (a.name || 'anonymous') + ']';
-      if (typeof a === 'symbol') return a.toString();
-      if (a === null) return 'null';
-      if (typeof a === 'object') {
-        var seen = [];
-        return JSON.stringify(a, function (k, v) {
-          if (typeof v === 'object' && v !== null) {
-            if (seen.indexOf(v) >= 0) return '[Circular]';
-            seen.push(v);
-          }
-          if (typeof v === 'function') return '[Function]';
-          if (typeof v === 'bigint') return v.toString() + 'n';
-          return v;
-        });
-      }
-      return String(a);
-    } catch (e) { return String(a); }
-  }
-  function send(type, level, args) {
-    try { parent.postMessage({ __vcs: 1, type: type, level: level, args: args }, '*'); } catch (e) {}
-  }
-  function makeMemStorage() {
-    var mem = {};
-    return {
-      getItem: function (k) { return Object.prototype.hasOwnProperty.call(mem, k) ? mem[k] : null; },
-      setItem: function (k, v) { mem[k] = String(v); },
-      removeItem: function (k) { delete mem[k]; },
-      clear: function () { mem = {}; },
-      key: function (i) { return Object.keys(mem)[i] || null; },
-      get length() { return Object.keys(mem).length; }
-    };
-  }
-  ['localStorage', 'sessionStorage'].forEach(function (name) {
-    try {
-      window[name].setItem('__vcs_t', '1');
-      window[name].removeItem('__vcs_t');
-    } catch (e) {
-      try { Object.defineProperty(window, name, { value: makeMemStorage() }); } catch (e2) {}
-    }
-  });
-  ['log', 'info', 'warn', 'error', 'debug'].forEach(function (level) {
-    var orig = console[level] ? console[level].bind(console) : function () {};
-    console[level] = function () {
-      send('console', level === 'debug' ? 'log' : level, Array.prototype.map.call(arguments, ser));
-      try { orig.apply(null, arguments); } catch (e) {}
-    };
-  });
-  window.addEventListener('error', function (e) {
-    send('console', 'error', [(e.message || 'Script error') + (e.lineno ? ' (line ' + e.lineno + ':' + e.colno + ')' : '')]);
-  });
-  window.addEventListener('unhandledrejection', function (e) {
-    var r = e.reason;
-    send('console', 'error', ['Unhandled rejection: ' + ((r && (r.stack || r.message)) || String(r))]);
-  });
-  send('ready', 'info', []);
-})();
-<\/script>`;
 
   const EXT_MAP = {
     html: 'html', svg: 'svg', jsx: 'jsx', css: 'css', js: 'js', ts: 'ts',
@@ -254,13 +189,37 @@
     return `Preview isn't available for "${lang}" blocks - showing source code.`;
   }
 
+  // A name for the list: a title or heading, a comment on the first line, the component, or the first telling line.
   function titleFor(code, lang) {
-    const t = /<title[^>]*>([^<]{1,60})<\/title>/i.exec(code);
-    if (t) return t[1].trim();
-    const h1 = /<h1[^>]*>([^<]{1,60})<\/h1>/i.exec(code);
-    if (h1) return h1[1].replace(/\s+/g, ' ').trim();
-    const first = (code.split('\n').find((l) => l.trim()) || '').trim();
+    for (const tag of ['title', 'h1', 'h2', 'h3']) {
+      const found = new RegExp(`<${tag}\\b[^>]*>\\s*([^<{}]{1,60}?)\\s*</${tag}>`, 'i').exec(code);
+      if (found) return found[1].replace(/\s+/g, ' ');
+    }
+    const isScript = ['js', 'jsx', 'ts', 'tsx'].includes(lang);
+    const body = isScript ? code.replace(/^[ \t]*import\b[^'"]*['"][^'"]*['"];?/gm, '') : code;
+    const lines = body.split('\n').map((line) => line.trim()).filter(Boolean);
+    const comment = /^(?:\/\/+|\/\*+|<!--|--|#(?=\s))\s*(.*?)\s*(?:\*\/|-->)?$/.exec(lines[0] || '');
+    if (comment && /\w{2}/.test(comment[1]) && !/^(?:eslint|@ts-|prettier)/.test(comment[1])) return comment[1].slice(0, 48);
+    const main = isScript && /\bexport\s+default\s+(?:(?:async\s+)?(?:function|class)\s+)?([A-Z][\w$]*)/.exec(code);
+    if (main) return main[1];
+    // Lines that say nothing about the program: 'use client', (() => {, (function () {
+    const opener = /^(?:['"]use \w+['"]|[;(]*(?:async\s*)?(?:function\s*)?\(\)\s*(?:=>\s*)?\{$)/;
+    const first = lines.find((line) => !(isScript && opener.test(line))) || code.trim();
     return first.slice(0, 48) || `${lang} block`;
+  }
+
+  // Replies often quote pieces of a program next to the program itself. A piece is code that
+  // stops halfway, or that would run without showing anything.
+  function looksWhole(code, kind) {
+    if (!kind) return false;
+    if (kind === 'html' || kind === 'svg' || kind === 'css') return true;
+    const stripped = stripComments(code);
+    if (stripped.split('{').length !== stripped.split('}').length) return false;
+    if (kind === 'js-console') return /\bconsole\.\w+\s*\(/.test(stripped);
+    if (kind !== 'jsx') return true;
+    if (/^\s*</.test(stripped) || /\bcreateRoot\s*\(|\bReactDOM\.render\s*\(/.test(stripped)) return true;
+    const hasMarkup = /<\/[A-Za-z>]|\/>|\bcreateElement\s*\(/.test(stripped);
+    return hasMarkup && /\bexport\s+default\b|\b(?:function|class|const|let|var)\s+[A-Z]/.test(stripped);
   }
 
   function looksTailwind(code) {
@@ -271,11 +230,296 @@
     );
   }
 
+  /* -------------------------------------------------- console output */
+
+  // The functions in this section and the React runner run inside the preview frame, not on
+  // Venice's page. buildDoc() copies their source into the document, so they can only use
+  // each other and the frame's own globals. Keep closing script tags and HTML comment
+  // openers out of them.
+
+  // Text for one console call, much as Node would print it.
+  function formatLog(args) {
+    const MAX_TEXT = 10000;
+    const MAX_ITEMS = 100;
+    const MAX_DEPTH = 6;
+    let budget = 1000; // values per call, so huge or heavily shared data can't hang the preview
+
+    const clip = (text) => (text.length > MAX_TEXT
+      ? `${text.slice(0, MAX_TEXT)}… (${text.length - MAX_TEXT} more characters)` : text);
+
+    const quote = (text) => {
+      const json = JSON.stringify(clip(text));
+      return text.includes("'") ? json : `'${json.slice(1, -1).replace(/\\"/g, '"')}'`;
+    };
+
+    // Firefox leaves the message out of error.stack, so put the text together from its parts,
+    // with only the lines that point into the snippet itself.
+    function showError(error) {
+      const places = [];
+      for (const line of String(error.stack || '').split('\n')) {
+        const frame = /^\s*(?:at (?:async )?(?:(.+?) \()?|(.*?)@)(.*?):(\d+):\d+\)?$/.exec(line);
+        if (!frame || !/(?:^about:srcdoc|\bsnippet\.\w+)$/.test(frame[3])) continue;
+        const name = (frame[1] || frame[2] || '').replace(/^async\*/, '').replace(/<$/, '').split('/').pop();
+        places.push(`\n    at ${name ? `${name}, ` : ''}line ${frame[4]}`);
+        if (!name || places.length === 4) break;
+      }
+      return `${error.name || 'Error'}: ${error.message}${places.join('')}`;
+    }
+
+    function showNode(node) {
+      if (node.nodeType === 1) return clip(node.cloneNode(false).outerHTML.replace(/><\/[\w-]+>$/, '>'));
+      return node.nodeType === 3 ? `#text ${quote(node.data)}` : node.nodeName;
+    }
+
+    function show(value, depth, parents) {
+      budget -= 1;
+      if (typeof value === 'string') return depth ? quote(value) : clip(value);
+      if (typeof value === 'bigint') return `${value}n`;
+      if (typeof value === 'function') {
+        const kind = /^class\b/.test(Function.prototype.toString.call(value)) ? 'class' : 'Function';
+        return `[${kind} ${value.name || '(anonymous)'}]`;
+      }
+      if (value === null || typeof value !== 'object') return Object.is(value, -0) ? '-0' : String(value);
+      if (parents.includes(value)) return '[Circular]';
+      if (value instanceof Error) return showError(value);
+      if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString();
+      if (value instanceof RegExp) return String(value);
+      if (value instanceof Node) return showNode(value);
+
+      const isMap = value instanceof Map;
+      const isSet = value instanceof Set;
+      const isList = Array.isArray(value) || (ArrayBuffer.isView(value) && 'length' in value) ||
+        value instanceof NodeList || value instanceof HTMLCollection;
+      const proto = Object.getPrototypeOf(value);
+      const type = (proto && proto !== Object.prototype && proto.constructor && proto.constructor.name) || '';
+      const keys = isMap || isSet || isList ? null : Object.keys(value);
+      const size = keys ? keys.length : isList ? value.length : value.size;
+      const label = keys ? (type && `${type} `) : type === 'Array' ? '' : `${type}(${size}) `;
+      const [open, close] = isList ? '[]' : '{}';
+      if (!size) return label + open + close;
+      if (depth >= MAX_DEPTH || budget <= 0) return `[${type || 'Object'}]`;
+
+      const inside = [...parents, value];
+      const items = [];
+      for (const entry of keys || value) {
+        if (items.length === MAX_ITEMS || budget <= 0) break;
+        if (isMap) items.push(`${show(entry[0], depth + 1, inside)} => ${show(entry[1], depth + 1, inside)}`);
+        else if (!keys) items.push(show(entry, depth + 1, inside));
+        else {
+          const own = Object.getOwnPropertyDescriptor(value, entry);
+          const key = /^[A-Za-z_$][\w$]*$/.test(entry) ? entry : quote(entry);
+          items.push(`${key}: ${own && own.get ? '[Getter]' : show(value[entry], depth + 1, inside)}`);
+        }
+      }
+      if (items.length < size) items.push(`… ${size - items.length} more`);
+
+      const oneLine = `${label}${open} ${items.join(', ')} ${close}`;
+      if (oneLine.length <= 72 && !oneLine.includes('\n')) return oneLine;
+      const rows = []; // short list items share a row, everything else gets its own
+      for (const item of items) {
+        const last = rows[rows.length - 1];
+        if (isList && last && item.length <= 20 && last.length + item.length <= 68 && !(last + item).includes('\n')) {
+          rows[rows.length - 1] = `${last}, ${item}`;
+        } else rows.push(item);
+      }
+      return `${label}${open}\n${rows.map((row) => `  ${row.replace(/\n/g, '\n  ')}`).join(',\n')}\n${close}`;
+    }
+
+    const safely = (value, depth) => {
+      try { return show(value, depth, []); } catch (e) { return '[Unreadable value]'; }
+    };
+
+    // console.log('%s is %d', name, age) and console.log('%cStyled', 'color: red')
+    let list = Array.from(args);
+    if (typeof list[0] === 'string' && list.length > 1) {
+      const rest = list.slice(1);
+      const text = list[0].replace(/%([sdifoOc%])/g, (match, code) => {
+        if (code === '%') return '%';
+        if (!rest.length) return match;
+        const value = rest.shift();
+        if (code === 'c') return '';
+        if (code === 'd') return String(Number(value));
+        if (code === 'i') return String(parseInt(value, 10));
+        if (code === 'f') return String(parseFloat(value));
+        return safely(value, typeof value === 'string' && code === 's' ? 0 : 1);
+      });
+      list = [text, ...rest];
+    }
+    return list.map((value) => safely(value, 0)).join(' ');
+  }
+
+  // Text for an error nothing caught.
+  function formatCrash(event) {
+    if (!event.error) {
+      return /^Script error/.test(event.message) ? 'A script from another site failed. The browser hides the details.' : String(event.message);
+    }
+    const text = `Uncaught ${formatLog([event.error])}`;
+    // Syntax errors carry no stack, only the event says where they are.
+    const placed = /\n {4}at .*line \d+/.test(text) || !/(?:^about:srcdoc|\bsnippet\.\w+)$/.test(event.filename);
+    return placed ? text : `${text}\n    at line ${event.lineno}`;
+  }
+
+  // Sends everything printed to the console to print(level, text).
+  function wrapConsole(print) {
+    const timers = {};
+    const counts = {};
+    let indent = '';
+    const say = (level, text) => print(level, indent + text.replace(/\n/g, `\n${indent}`));
+
+    function table(data) {
+      if (data === null || typeof data !== 'object') return formatLog([data]);
+      const entries = data instanceof Map ? Array.from(data) : Object.entries(data);
+      const rows = entries.slice(0, 100).map(([key, row]) => [String(key), row !== null && typeof row === 'object' ? row : { Value: row }]);
+      const columns = Array.from(new Set(rows.flatMap(([, row]) => Object.keys(row))));
+      const cells = [['', ...columns], ...rows.map(([key, row]) => [key, ...columns.map((c) => (c in row ? formatLog([row[c]]) : ''))])];
+      const widths = cells[0].map((_, i) => Math.max(...cells.map((line) => line[i].length)));
+      return cells.map((line) => line.map((cell, i) => cell.padEnd(widths[i])).join('  ').trimEnd()).join('\n');
+    }
+
+    const methods = {
+      log: (...args) => say('log', formatLog(args)),
+      debug: (...args) => say('log', formatLog(args)),
+      info: (...args) => say('info', formatLog(args)),
+      warn: (...args) => say('warn', formatLog(args)),
+      error: (...args) => say('error', formatLog(args)),
+      dir: (value) => say('log', formatLog([value])),
+      table: (data) => say('log', table(data)),
+      group: (...args) => { if (args.length) say('log', formatLog(args)); indent += '  '; },
+      groupEnd: () => { indent = indent.slice(2); },
+      assert: (ok, ...args) => { if (!ok) say('error', formatLog(['Assertion failed', ...args])); },
+      count: (name = 'default') => { counts[name] = (counts[name] || 0) + 1; say('log', `${name}: ${counts[name]}`); },
+      time: (name = 'default') => { timers[name] = performance.now(); },
+      timeEnd: (name = 'default') => {
+        if (name in timers) say('log', `${name}: ${(performance.now() - timers[name]).toFixed(1)} ms`);
+        delete timers[name];
+      },
+      clear: () => print('clear', ''),
+    };
+    methods.groupCollapsed = methods.group;
+
+    Object.keys(methods).forEach((name) => {
+      const native = typeof console[name] === 'function' ? console[name].bind(console) : () => {};
+      console[name] = (...args) => {
+        // print() answers false in a flood; then spare the browser's own console as well.
+        if (methods[name](...args) !== false) native(...args);
+      };
+    });
+  }
+
+  // Runs before anything else in a preview: collects console output and errors, and stands
+  // in for browser storage, which the locked-down frame doesn't allow.
+  function captureConsole() {
+    const MAX_LINES = 1000;
+    const MAX_SIZE = 200000;
+    let lines = [];
+    let size = 0;
+    let skipped = 0;
+    let timer = 0;
+
+    const send = (message) => {
+      try { parent.postMessage({ __vcs: 1, ...message }, '*'); } catch (e) { /* nobody to tell */ }
+    };
+
+    // Lines go out together, ten times a second. In a flood the oldest are dropped, errors last.
+    function flush() {
+      const batch = { lines, skipped };
+      lines = [];
+      size = skipped = timer = 0;
+      if (window.__vcsPrint) window.__vcsPrint(batch.lines, batch.skipped);
+      else send({ type: 'console', ...batch });
+    }
+
+    function print(level, text) {
+      if (level === 'warn' && text.startsWith('cdn.tailwindcss.com should not be used in production')) return true;
+      lines.push([level, text]);
+      size += text.length;
+      const flooding = lines.length > MAX_LINES || size > MAX_SIZE;
+      while (lines.length > 1 && (lines.length > MAX_LINES || size > MAX_SIZE)) {
+        const oldest = Math.max(0, lines.findIndex((line) => line[0] !== 'error'));
+        size -= lines.splice(oldest, 1)[0][1].length;
+        skipped += 1;
+      }
+      if (!timer) timer = setTimeout(flush, 100);
+      return !flooding;
+    }
+
+    function makeMemStorage() {
+      let mem = {};
+      return {
+        getItem: (k) => (Object.prototype.hasOwnProperty.call(mem, k) ? mem[k] : null),
+        setItem: (k, v) => { mem[k] = String(v); },
+        removeItem: (k) => { delete mem[k]; },
+        clear: () => { mem = {}; },
+        key: (i) => Object.keys(mem)[i] || null,
+        get length() { return Object.keys(mem).length; },
+      };
+    }
+    ['localStorage', 'sessionStorage'].forEach((name) => {
+      try {
+        window[name].setItem('__vcs_t', '1');
+        window[name].removeItem('__vcs_t');
+      } catch (e) {
+        try { Object.defineProperty(window, name, { value: makeMemStorage() }); } catch (e2) { /* keep the browser's own error */ }
+      }
+    });
+
+    wrapConsole(print);
+    window.addEventListener('error', (event) => print('error', formatCrash(event)));
+    window.addEventListener('unhandledrejection', (event) => print('error', `Unhandled rejection: ${formatLog([event.reason])}`));
+    send({ type: 'ready' });
+  }
+
+  // The whole page for plain JavaScript that only prints: shows the output in the preview itself.
+  function consolePage() {
+    const MAX_ROWS = 2000;
+    const out = document.getElementById('__vc_out');
+    let note = null;
+
+    const makeRow = (level, text) => {
+      const row = document.createElement('div');
+      row.style.color = { error: '#ff9d9d', warn: '#ffd68a', note: '#8c95ab' }[level] || '';
+      row.textContent = text;
+      return row;
+    };
+
+    window.__vcsPrint = (lines, skipped) => {
+      if (note) note.remove();
+      const batch = document.createDocumentFragment();
+      if (skipped) batch.append(makeRow('note', `… ${skipped.toLocaleString()} earlier lines skipped`));
+      for (const [level, text] of lines) {
+        if (level === 'clear') {
+          batch.replaceChildren();
+          out.replaceChildren();
+        } else batch.append(makeRow(level, text));
+      }
+      out.append(batch);
+      while (out.childElementCount > MAX_ROWS) out.firstChild.remove();
+    };
+
+    window.__vcsRun = async (main) => {
+      try { await main(); } catch (error) { console.error(error); }
+      setTimeout(() => {
+        if (out.childElementCount) return;
+        note = makeRow('note', 'Finished with no console output.');
+        out.append(note);
+      }, 150);
+    };
+  }
+
+  // The snippet, as sourceTag() stored it.
+  function readSource() {
+    return document.getElementById('__vcs_source').textContent.replace(/^\n/, '').replace(/<\\(?=\/script|!--)/gi, '<');
+  }
+
+  // Runs the snippet through a script element: no eval, and line numbers match the code.
+  function runSnippet(before, after) {
+    const script = document.createElement('script');
+    script.text = `${before}${readSource()}\n${after}\n//# sourceURL=snippet.js`;
+    document.body.append(script);
+  }
+
   /* -------------------------------------------------- React runner */
 
-  // Runs inside the preview frame, not on Venice's page. buildDoc() copies its source
-  // into the document, so it can only use its arguments and the frame's own globals.
-  // Keep closing script tags and HTML comment openers out of it.
   function reactRunner(source, lang) {
     // React's production build reports mistakes by number. These are the common ones.
     const REACT_ERRORS = {
@@ -575,16 +819,23 @@
     else showProblem('Nothing to show', "This snippet ran, but it doesn't contain a component to display.");
   }
 
-  // Source code as a string that is safe inside a script tag: with every "<" escaped,
-  // nothing in it can close the tag early.
-  function asScriptString(code) {
-    return JSON.stringify(code)
-      .replace(/</g, '\\u003c')
-      .replace(/\u2028/g, '\\u2028')
-      .replace(/\u2029/g, '\\u2029');
-  }
-
   /* -------------------------------------------------- doc builders */
+
+  const CONSOLE_TOOLS = [formatLog, formatCrash, wrapConsole].join('\n');
+
+  // Its own source is stored as a string, so it takes up a single line and the line numbers
+  // of an HTML page stay right. With every "<" escaped, nothing in it can end the tag early.
+  const CONSOLE_SHIM = (() => {
+    const js = `(() => {${CONSOLE_TOOLS}\n${captureConsole}\ncaptureConsole();})();\n//# sourceURL=venice-sandbox.js`;
+    const text = JSON.stringify(js).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+    return `<script>{const s=document.createElement('script');s.text=${text};document.documentElement.append(s);s.remove()}<\/script>`;
+  })();
+
+  // Snippets go in as inert text, which keeps them readable in saved files. Only the two
+  // sequences that could upset a script tag are escaped, and readSource() undoes that.
+  function sourceTag(code) {
+    return `<script type="text/plain" id="__vcs_source">\n${code.replace(/<(?=\/script|!--)/gi, '<\\')}\n<\/script>`;
+  }
 
   function frameDoc(head, body, withShim) {
     return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${withShim ? CONSOLE_SHIM : ''}${head}</head><body>${body}</body></html>`;
@@ -592,9 +843,9 @@
 
   function injectIntoHead(html, extra) {
     if (!extra) return html;
-    if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => `${m}\n${extra}`);
-    if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => `${m}\n<head>${extra}</head>`);
-    if (/<!doctype[^>]*>/i.test(html)) return html.replace(/<!doctype[^>]*>/i, (m) => `${m}\n<head>${extra}</head>`);
+    if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => m + extra);
+    if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => `${m}<head>${extra}</head>`);
+    if (/<!doctype[^>]*>/i.test(html)) return html.replace(/<!doctype[^>]*>/i, (m) => `${m}<head>${extra}</head>`);
     return frameDoc(extra, html, false);
   }
 
@@ -621,7 +872,6 @@
   }
 
   function buildNodeCliDoc(code, withShim) {
-    const safe = rewriteNodeCliImports(code).replace(/<\/script/gi, '<\\/script');
     const readyPing = withShim
       ? "try { parent.postMessage({ __vcs: 1, type: 'ready', level: 'info', args: [] }, '*'); } catch (e) {}"
       : '';
@@ -690,7 +940,19 @@
   var curStyle = { fg: '', bg: '', bold: false, dim: false, italic: false, underline: false };
   var ansiRe = /\\x1b\\[([0-9;]*)([A-Za-z])|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)|\\x1bc/g;
 
+  // Output is drawn in batches, so a program that prints a lot can't freeze the page.
+  var MAX_PIECES = 2000;
+  var waiting = document.createDocumentFragment();
+  var drawTimer = 0;
+  function draw() {
+    drawTimer = 0;
+    term.appendChild(waiting);
+    while (term.childNodes.length > MAX_PIECES) term.removeChild(term.firstChild);
+    term.scrollTop = term.scrollHeight;
+  }
+
   function clearScreen() {
+    waiting = document.createDocumentFragment();
     term.textContent = '';
   }
 
@@ -716,11 +978,7 @@
 
   function appendSpan(text, overrideColor) {
     if (!text) return;
-    if (term.childNodes.length > 2000) {
-      for (var i = 0; i < 200; i++) {
-        if (term.firstChild) term.removeChild(term.firstChild);
-      }
-    }
+    if (waiting.childNodes.length > MAX_PIECES) waiting.removeChild(waiting.firstChild);
     var sp = document.createElement('span');
     var fg = overrideColor || curStyle.fg;
     if (fg) sp.style.color = fg;
@@ -730,14 +988,14 @@
     if (!overrideColor && curStyle.italic) sp.style.fontStyle = 'italic';
     if (!overrideColor && curStyle.underline) sp.style.textDecoration = 'underline';
     sp.textContent = text;
-    term.appendChild(sp);
+    waiting.appendChild(sp);
+    if (!drawTimer) drawTimer = setTimeout(draw, 30);
   }
 
   function writeOut(raw, overrideColor) {
     var s = String(raw == null ? '' : raw).replace(/\\r\\n/g, '\\n').replace(/\\r/g, '');
     if (overrideColor) {
       appendSpan(s, overrideColor);
-      term.scrollTop = term.scrollHeight;
       return;
     }
     ansiRe.lastIndex = 0;
@@ -755,33 +1013,9 @@
       last = ansiRe.lastIndex;
     }
     if (last < s.length) appendSpan(s.slice(last), '');
-    term.scrollTop = term.scrollHeight;
   }
 
-  function fmt(a) {
-    try {
-      if (a instanceof Error) return a.stack || (a.name + ': ' + a.message);
-      if (typeof a === 'string') return a;
-      if (typeof a === 'undefined') return 'undefined';
-      if (typeof a === 'function') return '[Function ' + (a.name || 'anonymous') + ']';
-      if (typeof a === 'symbol') return a.toString();
-      if (a === null) return 'null';
-      if (typeof a === 'bigint') return a.toString() + 'n';
-      if (typeof a === 'object') {
-        var seen = [];
-        return JSON.stringify(a, function (k, v) {
-          if (typeof v === 'object' && v !== null) {
-            if (seen.indexOf(v) >= 0) return '[Circular]';
-            seen.push(v);
-          }
-          if (typeof v === 'function') return '[Function]';
-          if (typeof v === 'bigint') return v.toString() + 'n';
-          return v;
-        }, 2);
-      }
-      return String(a);
-    } catch (e) { return String(a); }
-  }
+  ${CONSOLE_TOOLS}
 
   function makeEmitter() {
     var map = {};
@@ -1050,30 +1284,27 @@
         }
       }
     } catch (err) {
-      if (!(err && err.__vcsExit)) writeOut(fmt(err) + '\\n', '#ff9d9d');
+      if (!(err && err.__vcsExit)) writeOut(formatLog([err]) + '\\n', '#ff9d9d');
     }
     if (!closed && !exited) input.focus();
   });
 
-  ['log', 'info', 'warn', 'error', 'debug'].forEach(function (lvl) {
-    var orig = console[lvl] ? console[lvl].bind(console) : function () {};
-    console[lvl] = function () {
-      if (lvl === 'error' && arguments.length === 1 && arguments[0] && arguments[0].__vcsExit) return;
-      var color = lvl === 'error' ? '#ff9d9d' : lvl === 'warn' ? '#ffd68a' : lvl === 'info' ? '#93c5fd' : '';
-      writeOut(Array.prototype.map.call(arguments, fmt).join(' ') + '\\n', color);
-      try { orig.apply(null, arguments); } catch (e) {}
-    };
+  wrapConsole(function (level, text) {
+    if (level === 'clear') clearScreen();
+    else writeOut(text + '\\n', { error: '#ff9d9d', warn: '#ffd68a', info: '#93c5fd' }[level]);
   });
-  console.clear = clearScreen;
-  console.table = function (data) { writeOut(fmt(data) + '\\n'); };
+  var printError = console.error;
+  console.error = function (e) {
+    if (!(arguments.length === 1 && e && e.__vcsExit)) printError.apply(null, arguments);
+  };
 
   window.addEventListener('error', function (e) {
     if (e.error && e.error.__vcsExit) { e.preventDefault(); return; }
-    writeOut((e.message || 'Script error') + (e.lineno ? ' (line ' + e.lineno + ':' + e.colno + ')' : '') + '\\n', '#ff9d9d');
+    writeOut(formatCrash(e) + '\\n', '#ff9d9d');
   });
   window.addEventListener('unhandledrejection', function (e) {
     if (e.reason && e.reason.__vcsExit) { e.preventDefault(); return; }
-    writeOut('Unhandled rejection: ' + fmt(e.reason) + '\\n', '#ff9d9d');
+    writeOut('Unhandled rejection: ' + formatLog([e.reason]) + '\\n', '#ff9d9d');
   });
 
   var mod = { exports: {} };
@@ -1084,15 +1315,18 @@
       .then(function () { return userFn(mod.exports, req, mod, 'script.js', '/', proc); })
       .catch(function (err) {
         if (err && err.__vcsExit) return;
-        writeOut(fmt(err) + '\\n', '#ff9d9d');
+        writeOut(formatLog([err]) + '\\n', '#ff9d9d');
       });
   };
 })();
+//# sourceURL=venice-sandbox.js
 <\/script>
+${sourceTag(rewriteNodeCliImports(code))}
 <script>
-window.__vcsRun(async function (exports, require, module, __filename, __dirname, process) {
-${safe}
-});
+${readSource}
+${runSnippet}
+runSnippet('__vcsRun(async function (exports, require, module, __filename, __dirname, process) {', '});');
+//# sourceURL=venice-sandbox.js
 <\/script>
 </body>
 </html>`;
@@ -1105,7 +1339,7 @@ ${safe}
     if (kind === 'html') {
       const tw = looksTailwind(code) && !/cdn\.tailwindcss\.com/i.test(code) ? TAILWIND_CDN : '';
       const isFull = /<html[\s>]/i.test(code) || /<!doctype\s+html/i.test(code);
-      if (isFull) return injectIntoHead(code, `${withShim ? CONSOLE_SHIM : ''}\n${tw}`);
+      if (isFull) return injectIntoHead(code, `${withShim ? CONSOLE_SHIM : ''}${tw}`);
       return frameDoc(
         `${tw}<style>html,body{margin:0}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}</style>`,
         code,
@@ -1130,69 +1364,26 @@ ${safe}
       const lang = block.lang === 'ts' ? 'tsx' : block.lang;
       return frameDoc(
         `${REACT_CDN}${tw}<style>html,body{margin:0}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}</style>`,
-        `<div id="root"></div><script>(${reactRunner})(${asScriptString(code)}, ${JSON.stringify(lang)});<\/script>`,
+        `<div id="root"></div>${sourceTag(code)}\n<script>\n(${reactRunner})((${readSource})(), ${JSON.stringify(lang)});\n//# sourceURL=venice-sandbox.js\n<\/script>`,
         withShim
       );
     }
 
     if (kind === 'js') {
       const targetId = /#root|['"]root['"]/.test(code) ? 'root' : 'app';
-      const safe = code.replace(/<\/script/gi, '<\\/script');
       return frameDoc(
         '<style>html,body{margin:0}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}</style>',
-        `<div id="${targetId}"></div><script>try{\n${safe}\n}catch(e){console.error(e);}<\/script>`,
+        `<div id="${targetId}"></div>${sourceTag(code)}\n<script>\n${readSource}\n${runSnippet}\nrunSnippet('', '');\n//# sourceURL=venice-sandbox.js\n<\/script>`,
         withShim
       );
     }
 
     if (kind === 'js-console') {
-      const safe = code.replace(/<\/script/gi, '<\\/script');
-      const runner = `<pre id="__vc_out" style="margin:0;padding:14px;font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#d6dcf0;white-space:pre-wrap;word-break:break-word"></pre>
-<script>
-(async function () {
-  var out = document.getElementById('__vc_out');
-  var count = 0;
-  var emptyNote = null;
-  function fmt(a) {
-    try {
-      if (a instanceof Error) return a.stack || (a.name + ': ' + a.message);
-      if (typeof a === 'object' && a !== null) return JSON.stringify(a, null, 2);
-      return String(a);
-    } catch (e) { return String(a); }
-  }
-  function write(lvl, args) {
-    if (emptyNote) { emptyNote.remove(); emptyNote = null; }
-    count++;
-    var row = document.createElement('div');
-    if (lvl === 'error') row.style.color = '#ff9d9d';
-    else if (lvl === 'warn') row.style.color = '#ffd68a';
-    row.textContent = Array.prototype.map.call(args, fmt).join(' ');
-    out.appendChild(row);
-  }
-  ['log', 'info', 'warn', 'error'].forEach(function (lvl) {
-    var prev = console[lvl] ? console[lvl].bind(console) : function () {};
-    console[lvl] = function () {
-      write(lvl, arguments);
-      try { prev.apply(null, arguments); } catch (e) {}
-    };
-  });
-  try {
-    ${safe}
-    if (count === 0) {
-      emptyNote = document.createElement('div');
-      emptyNote.style.color = '#8c95ab';
-      emptyNote.textContent = 'Finished with no console output.';
-      out.appendChild(emptyNote);
-    }
-  } catch (e) {
-    console.error(e);
-  }
-})();
-<\/script>`;
+      // This page needs the console code even in a saved file: the output is all it shows.
       return frameDoc(
-        '<style>html,body{margin:0;background:#0d0f15;color:#d6dcf0}</style>',
-        runner,
-        withShim
+        '<style>html,body{margin:0;background:#0d0f15;color:#d6dcf0}pre{margin:0;padding:14px;font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}</style>',
+        `<pre id="__vc_out"></pre>${sourceTag(code)}\n<script>\n(${consolePage})();\n${readSource}\n${runSnippet}\nrunSnippet('__vcsRun(async function () {', '});');\n//# sourceURL=venice-sandbox.js\n<\/script>`,
+        true
       );
     }
 
@@ -1231,9 +1422,14 @@ ${safe}
     background: #0d0f15; color: #e9ecf4; font-size: 13px;
     box-shadow: 0 24px 70px rgba(0,0,0,.6);
   }
+  #launcher.panel-open.panel-full { display: none; }
   @media (max-width: 768px) {
+    #launcher { bottom: 172px; }
+    #launcher.panel-open { display: none; }
     #panel { inset: 10px 8px 164px 8px; width: auto; height: auto; min-width: 0; min-height: 0; resize: none; }
   }
+  /* !important because dragging the corner sets a size on the element itself */
+  #panel.full { inset: 0; width: auto !important; height: auto !important; border: 0; border-radius: 0; resize: none; }
   .bar {
     display: flex; align-items: center; gap: 6px; padding: 7px 10px;
     background: #14171f; border-bottom: 1px solid #222736; flex: 0 0 auto; flex-wrap: wrap;
@@ -1254,6 +1450,7 @@ ${safe}
     border-radius: 5px; padding: 4px 8px; font-size: 11.5px; cursor: pointer; white-space: nowrap;
   }
   .btn:hover { background: #2a3040; color: #fff; }
+  #btn-close { margin-left: auto; }
   .notice {
     padding: 7px 10px; background: #2b2110; border-bottom: 1px solid #574218;
     color: #ffd68a; font-size: 12px; line-height: 1.4; flex: 0 0 auto;
@@ -1271,6 +1468,7 @@ ${safe}
   }
   .console {
     flex: 0 0 auto; max-height: 28%; overflow: auto; padding: 5px 10px;
+    white-space: pre-wrap; overflow-wrap: anywhere;
     background: #0a0c11; border-top: 1px solid #222736;
     font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
@@ -1289,6 +1487,7 @@ ${safe}
     <button class="btn" id="btn-reload" title="Reload / restart preview">⟳</button>
     <button class="btn" id="btn-copy" title="Copy raw source">Copy</button>
     <button class="btn" id="btn-save" title="Download file">Save .html</button>
+    <button class="btn" id="btn-full">Full screen</button>
     <button class="btn" id="btn-close" title="Close">✕</button>
   </div>
   <div class="notice" id="notice" hidden></div>
@@ -1308,9 +1507,11 @@ ${safe}
   const elReload = shadow.getElementById('btn-reload');
   const elCopy = shadow.getElementById('btn-copy');
   const elSave = shadow.getElementById('btn-save');
+  const elFull = shadow.getElementById('btn-full');
   const elClose = shadow.getElementById('btn-close');
+  const FULL_KEY = 'venice-sandbox-full';
   const elNotice = shadow.getElementById('notice');
-  const elFrame = shadow.getElementById('frame');
+  let elFrame = shadow.getElementById('frame');
   const elCode = shadow.getElementById('code');
   const elEmpty = shadow.getElementById('empty');
   const elConsole = shadow.getElementById('console');
@@ -1335,12 +1536,27 @@ ${safe}
     elConsole.hidden = true;
   }
 
-  function pushConsole(level, text) {
-    elConsole.hidden = false;
-    const row = document.createElement('div');
-    row.className = `c-${level}`;
-    row.textContent = `${level}: ${text}`;
-    elConsole.append(row);
+  const LEVELS = ['log', 'info', 'warn', 'error'];
+  const MAX_ROWS = 500;
+
+  function showLines(lines, skipped) {
+    const batch = document.createDocumentFragment();
+    const addRow = (level, text) => {
+      const row = document.createElement('div');
+      row.className = `c-${level}`;
+      row.textContent = level === 'warn' || level === 'error' ? `${level}: ${text}` : text;
+      batch.append(row);
+    };
+    if (skipped) addRow('info', `… ${skipped.toLocaleString()} earlier lines skipped`);
+    for (const [level, text] of lines) {
+      if (level === 'clear') {
+        clearConsole();
+        batch.replaceChildren();
+      } else addRow(LEVELS.includes(level) ? level : 'log', String(text));
+    }
+    elConsole.append(batch);
+    while (elConsole.childElementCount > MAX_ROWS) elConsole.firstChild.remove();
+    elConsole.hidden = !elConsole.childElementCount;
     elConsole.scrollTop = elConsole.scrollHeight;
   }
 
@@ -1354,9 +1570,8 @@ ${safe}
       showNotice('');
       return;
     }
-    if (d.type === 'console') {
-      const lvl = ['log', 'info', 'warn', 'error'].includes(d.level) ? d.level : 'log';
-      pushConsole(lvl, (d.args || []).join(' '));
+    if (d.type === 'console' && Array.isArray(d.lines)) {
+      showLines(d.lines.filter(Array.isArray).slice(-1000), Number(d.skipped) || 0);
     }
   });
 
@@ -1368,17 +1583,30 @@ ${safe}
       const code = (codeEl.textContent || '').replace(/\r\n/g, '\n');
       if (code.trim().length < 10) continue;
       const lang = detectLang(codeEl, pre, code);
+      const kind = previewKindFor(lang, code);
       found.push({
         lang,
-        kind: previewKindFor(lang, code),
+        kind,
+        whole: looksWhole(code, kind),
         code,
         title: titleFor(code, lang),
         lines: code.split('\n').length,
       });
     }
     blocks = found;
-    elLauncher.textContent = found.length ? `◈ Sandbox (${found.length})` : '◈ Sandbox';
+    const count = found.filter((b) => b.whole).length || found.length;
+    elLauncher.textContent = count ? `◈ Sandbox (${count})` : '◈ Sandbox';
     refreshSelect();
+    placeLauncher();
+  }
+
+  // What to open first: the newest whole program. Styles alone only if there's nothing better.
+  function newestIndex() {
+    const last = (test) => blocks.reduce((found, block, i) => (test(block) ? i : found), -1);
+    const program = last((b) => b.whole && b.kind !== 'css');
+    if (program >= 0) return program;
+    const any = last((b) => b.whole);
+    return any >= 0 ? any : blocks.length - 1;
   }
 
   function refreshSelect() {
@@ -1389,25 +1617,35 @@ ${safe}
       elSelect.disabled = true;
       return;
     }
-    const sig = blocks.map((b) => `${b.lang}|${b.title}|${b.lines}`).join(';;');
-    if (sig !== lastSelectSig || elSelect.options.length !== blocks.length) {
+    const sig = blocks.map((b) => `${b.lang}|${b.title}|${b.lines}|${b.whole}`).join(';;');
+    if (sig !== lastSelectSig) {
       lastSelectSig = sig;
-      const prev = elSelect.value;
-      elSelect.innerHTML = '';
-      blocks.forEach((b, i) => {
-        const opt = document.createElement('option');
-        opt.value = String(i);
-        opt.textContent = `${i + 1}. [${b.lang}] ${b.title} (${b.lines}L)`;
-        elSelect.append(opt);
-      });
+      const options = blocks.map((b, i) => new Option(`${i + 1}. [${b.lang}] ${b.title} (${b.lines}L)`, String(i)));
+      const whole = options.filter((_, i) => blocks[i].whole);
+      const pieces = options.filter((_, i) => !blocks[i].whole);
+      if (whole.length && pieces.length) {
+        // Newest first, so the latest reply is at the top
+        elSelect.replaceChildren(...[['Ready to run', whole], ['Pieces and other code', pieces]].map(([label, list]) => {
+          const group = document.createElement('optgroup');
+          group.label = label;
+          group.append(...list.reverse());
+          return group;
+        }));
+      } else elSelect.replaceChildren(...options);
       elSelect.disabled = false;
-      if (activeIndex < 0 || activeIndex >= blocks.length) {
-        activeIndex = blocks.length - 1;
-      } else if (prev !== '' && Number(prev) < blocks.length) {
-        activeIndex = Number(prev);
-      }
+      if (activeIndex < 0 || activeIndex >= blocks.length) activeIndex = newestIndex();
     }
     elSelect.value = String(activeIndex);
+  }
+
+  // Every run gets a new frame. Removing the old one stops whatever was still running in it.
+  function replaceFrame(doc) {
+    const next = elFrame.cloneNode(false);
+    if (doc) next.srcdoc = doc;
+    else next.removeAttribute('srcdoc');
+    elFrame.replaceWith(next);
+    elFrame = next;
+    if (!doc) loadedIndex = -1;
   }
 
   function renderActive(forceReload) {
@@ -1441,7 +1679,7 @@ ${safe}
         clearTimeout(readyTimer);
         const doc = buildDoc(block, true);
         try {
-          elFrame.srcdoc = doc;
+          replaceFrame(doc);
           readyTimer = setTimeout(() => {
             if (!shimReady) {
               showNotice('Preview script did not respond (Venice CSP may block inline scripts). Use "Save .html" to open it locally with no restrictions.');
@@ -1453,6 +1691,7 @@ ${safe}
       }
     } else {
       clearTimeout(readyTimer);
+      if (loadedIndex >= 0 && loadedIndex !== activeIndex) replaceFrame('');
       elFrame.hidden = true;
       elCode.hidden = false;
       elCode.textContent = block.code;
@@ -1469,21 +1708,54 @@ ${safe}
     }, 350);
   }
 
-  elLauncher.addEventListener('click', () => {
-    const opening = elPanel.hidden;
-    elPanel.hidden = !opening;
-    if (opening) {
+  function setOpen(open) {
+    elPanel.hidden = !open;
+    elLauncher.classList.toggle('panel-open', open);
+    if (open) {
       scanBlocks();
-      if (blocks.length) activeIndex = blocks.length - 1;
+      if (blocks.length) activeIndex = newestIndex();
       refreshSelect();
       renderActive(true);
+    } else {
+      clearTimeout(readyTimer);
+      replaceFrame('');
     }
-  });
+  }
 
-  elClose.addEventListener('click', () => {
-    elPanel.hidden = true;
-    clearTimeout(readyTimer);
-  });
+  elLauncher.addEventListener('click', () => setOpen(elPanel.hidden));
+  elClose.addEventListener('click', () => setOpen(false));
+
+  function setFull(full) {
+    elPanel.classList.toggle('full', full);
+    elLauncher.classList.toggle('panel-full', full);
+    elFull.textContent = full ? 'Exit full screen' : 'Full screen';
+    try { localStorage.setItem(FULL_KEY, full ? '1' : ''); } catch { /* it just won't be remembered */ }
+  }
+
+  elFull.addEventListener('click', () => setFull(!elPanel.classList.contains('full')));
+  try { if (localStorage.getItem(FULL_KEY)) setFull(true); } catch { /* start in the normal size */ }
+
+  // On a phone the button would sit on Venice's message box, so keep it just above. The
+  // stylesheet has a fallback for when the box can't be found.
+  let messageBox = null;
+  const messageBoxSize = new ResizeObserver(() => placeLauncher());
+
+  function placeLauncher() {
+    let bottom = '';
+    if (window.matchMedia('(max-width: 768px)').matches) {
+      const boxes = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).filter((box) => box.offsetHeight);
+      const box = boxes[boxes.length - 1] || null;
+      if (box !== messageBox) {
+        messageBoxSize.disconnect();
+        messageBox = box;
+        if (box) messageBoxSize.observe(box);
+      }
+      const top = box ? box.getBoundingClientRect().top : 0;
+      if (top > window.innerHeight / 2 && top < window.innerHeight) bottom = `${Math.round(window.innerHeight - top + 28)}px`;
+    }
+    elLauncher.style.bottom = bottom;
+  }
+  window.addEventListener('resize', placeLauncher);
 
   elSelect.addEventListener('change', () => {
     activeIndex = Number(elSelect.value);
