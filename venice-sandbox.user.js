@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Venice Live Code Sandbox
 // @namespace    local.venice.sandbox
-// @version      1.2.0
+// @version      1.2.1
 // @description  Sandboxed live preview drawer (including interactive Node CLI terminal) for code blocks on venice.ai
 // @match        https://venice.ai/*
 // @match        https://*.venice.ai/*
@@ -15,11 +15,11 @@
   window.__veniceSandboxLoaded = true;
 
   const REACT_CDN =
-    '<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"><\/script>' +
-    '<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"><\/script>' +
-    '<script src="https://unpkg.com/@babel/standalone@7/babel.min.js"><\/script>';
+    '<script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"><\/script>' +
+    '<script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"><\/script>' +
+    '<script crossorigin src="https://unpkg.com/@babel/standalone@7.29.9/babel.min.js"><\/script>';
 
-  const TAILWIND_CDN = '<script src="https://cdn.tailwindcss.com"><\/script>';
+  const TAILWIND_CDN = '<script src="https://cdn.tailwindcss.com/3.4.17"><\/script>';
 
   const CONSOLE_SHIM = `<script>
 (function () {
@@ -94,7 +94,7 @@
 
   const LANG_ALIASES = {
     html: 'html', htm: 'html', xhtml: 'html', svg: 'svg',
-    jsx: 'jsx', tsx: 'jsx', react: 'jsx',
+    jsx: 'jsx', tsx: 'tsx', react: 'jsx',
     css: 'css', scss: 'css', less: 'css',
     js: 'js', javascript: 'js', mjs: 'js', cjs: 'js',
     ts: 'ts', typescript: 'ts',
@@ -219,7 +219,8 @@
   function previewKindFor(lang, code) {
     if (lang === 'html') return 'html';
     if (lang === 'svg') return 'svg';
-    if (lang === 'jsx') return 'jsx';
+    if (lang === 'jsx' || lang === 'tsx') return 'jsx';
+    if (lang === 'ts' && looksLikeJsx(code)) return 'jsx';
     if (lang === 'css') return 'css';
     if (lang === 'js') {
       if (hasLocalImport(code)) return null;
@@ -270,6 +271,319 @@
     );
   }
 
+  /* -------------------------------------------------- React runner */
+
+  // Runs inside the preview frame, not on Venice's page. buildDoc() copies its source
+  // into the document, so it can only use its arguments and the frame's own globals.
+  // Keep closing script tags and HTML comment openers out of it.
+  function reactRunner(source, lang) {
+    // React's production build reports mistakes by number. These are the common ones.
+    const REACT_ERRORS = {
+      31: 'Objects are not valid as a React child (found: %s). If you meant to render a collection of children, use an array instead.',
+      62: 'The `style` prop expects a mapping from style properties to values, not a string.',
+      130: 'Element type is invalid: expected a string (for built-in components) or a class/function (for composite components) but got: %s.%s',
+      137: '%s is a void element tag and must neither have `children` nor use `dangerouslySetInnerHTML`.',
+      185: 'Maximum update depth exceeded. React limits the number of nested updates to prevent infinite loops.',
+      200: 'Target container is not a DOM element.',
+      299: 'createRoot(...): Target container is not a DOM element.',
+      300: 'Rendered fewer hooks than expected. This may be caused by an accidental early return statement.',
+      301: 'Too many re-renders. React limits the number of renders to prevent an infinite loop.',
+      310: 'Rendered more hooks than during the previous render.',
+      321: 'Invalid hook call. Hooks can only be called inside of the body of a function component.',
+    };
+
+    const SYNTAX_ERROR = "This code has a syntax error, so it can't run";
+
+    function showProblem(title, detail) {
+      if (document.getElementById('__vcs_problem')) return;
+      const box = document.createElement('div');
+      box.id = '__vcs_problem';
+      box.setAttribute('role', 'alert');
+      box.style.cssText = 'margin:16px;padding:12px 14px;border:1px solid #fca5a5;border-radius:8px;background:#fef2f2;color:#7f1d1d;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif';
+      const heading = document.createElement('strong');
+      heading.textContent = title;
+      const body = document.createElement('pre');
+      body.style.cssText = 'margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace';
+      body.textContent = detail;
+      box.append(heading, body);
+      document.body.prepend(box);
+    }
+
+    function explain(error) {
+      let text = String((error && error.message) || error);
+      const known = /Minified React error #(\d+)\S*(?:[^?]*\?(\S+))?/.exec(text);
+      if (known && REACT_ERRORS[known[1]]) {
+        const details = new URLSearchParams(known[2] || '').getAll('args[]');
+        text = REACT_ERRORS[known[1]].replace(/%s/g, () => details.shift() || '');
+      }
+      const line = /snippet\.jsx:(\d+)/.exec((error && error.stack) || '');
+      return line ? `${text}\n(line ${line[1]})` : text;
+    }
+
+    function showCrash(error, hint) {
+      if (error && error.vcsMissing) showProblem("This snippet can't run in a preview", explain(error));
+      else showProblem('This code hit an error while running', explain(error) + (hint || ''));
+    }
+
+    if (!window.React || !window.ReactDOM || !window.Babel) {
+      const reason = 'React or Babel could not be downloaded from unpkg.com. Check your connection, or whether an ad blocker is blocking that site.';
+      showProblem("This preview couldn't load", reason);
+      console.error(reason);
+      return;
+    }
+
+    /* ---- draw errors in the preview instead of leaving it blank ---- */
+
+    let mounted = false;
+    let missingProps = false;
+
+    class Guard extends React.Component {
+      constructor(props) {
+        super(props);
+        this.state = { failed: false };
+      }
+      static getDerivedStateFromError() {
+        return { failed: true };
+      }
+      componentDidCatch(error) {
+        showCrash(error, missingProps && '\n\nThis component expects props, and the preview shows it without any.');
+      }
+      render() {
+        return this.state.failed ? null : this.props.children;
+      }
+    }
+
+    const guard = (node) => React.createElement(Guard, null, node);
+    const { createRoot, render } = ReactDOM;
+    ReactDOM.createRoot = (...args) => {
+      mounted = true;
+      const root = createRoot(...args);
+      const draw = root.render.bind(root);
+      root.render = (node) => draw(guard(node));
+      return root;
+    };
+    ReactDOM.render = (node, ...rest) => {
+      mounted = true;
+      return render(guard(node), ...rest);
+    };
+
+    /* ---- imports and exports ---- */
+
+    // Stands in for something the preview doesn't have. Harmless unless the snippet uses it.
+    function unavailable(message) {
+      const stop = () => { throw Object.assign(new Error(message), { vcsMissing: true }); };
+      return new Proxy(function () {}, { get: stop, apply: stop, construct: stop });
+    }
+
+    function load(from, name) {
+      const lib = { react: React, 'react-dom': ReactDOM, 'react-dom/client': ReactDOM }[from];
+      if (lib) {
+        if (name === 'default' || name === '*') return lib;
+        if (name in lib) return lib[name];
+        return unavailable(`This snippet needs "${name}", which isn't in React ${React.version}, the version previews use.`);
+      }
+      if (/\.(?:css|scss|sass|less)$/.test(from)) return {};
+      if (/\.(?:svg|png|jpe?g|gif|webp|avif)$/.test(from)) return '';
+      if (/^(?:\.|@\/|~\/)/.test(from)) {
+        return unavailable(`This snippet needs "${from}", which is in another file. A preview can only run one file.`);
+      }
+      return unavailable(`This snippet needs the "${from}" package, which previews can't load.`);
+    }
+
+    let mountsItself = false;
+    let fallback = null;
+
+    // Babel plugin: turns module syntax into plain code, since a preview has no modules.
+    function adaptModules({ types: t }) {
+      const api = (name) => t.memberExpression(t.identifier('__vcs'), t.identifier(name));
+      const setMain = (value) => t.expressionStatement(t.assignmentExpression('=', api('main'), value));
+      const nameOf = (node) => (node.type === 'StringLiteral' ? node.value : node.name);
+
+      const isComponentValue = (path) =>
+        path.isFunction() || path.isClass() ||
+        (path.isCallExpression() && /(?:^|\.)(?:memo|forwardRef)$/.test(path.get('callee').toString()));
+
+      const drawsSomething = (path) => {
+        let found = false;
+        path.traverse({
+          JSX(p) { found = true; p.stop(); },
+          CallExpression(p) { if (/(?:^|\.)createElement$/.test(p.get('callee').toString())) { found = true; p.stop(); } },
+        });
+        return found;
+      };
+
+      // With no default export: App, then an exported component, then one nothing else uses.
+      function pickFallback(program) {
+        const found = [];
+        const consider = (path, id, exported) => {
+          if (!id || !/^[A-Z]/.test(id.name) || !(id.name === 'App' || drawsSomething(path))) return;
+          const binding = program.scope.getBinding(id.name);
+          const refs = binding ? binding.referencePaths : [];
+          const outside = refs.filter((ref) => !ref.findParent((p) => p === path));
+          found.push({
+            name: id.name,
+            exported: exported || outside.some((ref) => ref.parentPath.isExportSpecifier()),
+            used: outside.some((ref) => {
+              const parent = ref.parentPath;
+              const isLabel = parent.isMemberExpression() && parent.parentPath.isAssignmentExpression({ left: parent.node });
+              return !isLabel && !parent.isExportSpecifier();
+            }),
+          });
+        };
+        program.get('body').forEach((statement) => {
+          const exported = statement.isExportNamedDeclaration();
+          const node = exported ? statement.get('declaration') : statement;
+          if (node.isFunctionDeclaration() || node.isClassDeclaration()) consider(node, node.node.id, exported);
+          else if (node.isVariableDeclaration()) {
+            node.get('declarations').forEach((d) => {
+              if (d.get('init').node && isComponentValue(d.get('init'))) consider(d, d.node.id, exported);
+            });
+          }
+        });
+        const best = found.find((c) => c.name === 'App') || found.find((c) => c.exported && !c.used) ||
+          found.find((c) => !c.used) || found[0];
+        return best ? best.name : null;
+      }
+
+      return {
+        visitor: {
+          Program(path) {
+            mountsItself = false;
+            fallback = pickFallback(path);
+            // Markup written on its own, with no component around it
+            path.get('body').forEach((statement) => {
+              if (!statement.isExpressionStatement()) return;
+              const value = statement.get('expression');
+              if (value.isJSXElement() || value.isJSXFragment()) {
+                value.replaceWith(t.callExpression(t.memberExpression(api('markup'), t.identifier('push')), [value.node]));
+              }
+            });
+          },
+          CallExpression(path) {
+            const callee = path.node.callee;
+            const name = callee.type === 'MemberExpression' ? callee.property.name : callee.name;
+            if (name === 'createRoot' || name === 'hydrateRoot' ||
+              (name === 'render' && callee.object && callee.object.name === 'ReactDOM')) mountsItself = true;
+          },
+          ImportDeclaration(path) {
+            const { source: from, specifiers, importKind } = path.node;
+            const wanted = specifiers.filter((s) => importKind !== 'type' && s.importKind !== 'type');
+            if (!wanted.length) return path.remove();
+            path.replaceWithMultiple(wanted.map((s) => {
+              const name = t.isImportSpecifier(s) ? nameOf(s.imported) : t.isImportDefaultSpecifier(s) ? 'default' : '*';
+              const value = t.callExpression(api('load'), [t.stringLiteral(from.value), t.stringLiteral(name)]);
+              return t.variableDeclaration('const', [t.variableDeclarator(t.identifier(s.local.name), value)]);
+            }));
+          },
+          ExportDefaultDeclaration(path) {
+            const value = path.node.declaration;
+            if (t.isDeclaration(value) && value.id) path.replaceWithMultiple([value, setMain(t.identifier(value.id.name))]);
+            else path.replaceWith(setMain(t.isDeclaration(value) ? t.toExpression(value) : value));
+          },
+          ExportNamedDeclaration(path) {
+            const { declaration, source: from, specifiers } = path.node;
+            if (declaration) return path.replaceWith(declaration);
+            const main = !from && specifiers.find((s) => nameOf(s.exported) === 'default');
+            if (main) path.replaceWith(setMain(t.identifier(main.local.name)));
+            else path.remove();
+          },
+          ExportAllDeclaration(path) {
+            path.remove();
+          },
+        },
+      };
+    }
+
+    /* ---- compile ---- */
+
+    function compile() {
+      const where = (error) => (error.loc ? error.loc.line * 10000 + error.loc.column : 0);
+      let furthest = null;
+      // Models often put TypeScript in blocks labelled jsx, so fall back to it when plain JSX won't parse.
+      for (const dialect of lang === 'tsx' ? ['typescript'] : [null, 'typescript', 'flow']) {
+        const presets = [['react', { runtime: 'classic' }]]; // Babel applies presets last to first
+        if (dialect === 'typescript') presets.push(['typescript', { isTSX: true, allExtensions: true, allowDeclareFields: true }]);
+        if (dialect === 'flow') presets.push('flow');
+        try {
+          return Babel.transform(source, {
+            filename: dialect === 'typescript' ? 'snippet.tsx' : 'snippet.jsx',
+            plugins: [adaptModules],
+            presets,
+            retainLines: true, // keeps line numbers in errors matching the snippet
+          }).code;
+        } catch (error) {
+          if (!furthest || where(error) > where(furthest)) furthest = error;
+        }
+      }
+      throw furthest;
+    }
+
+    let code;
+    try {
+      code = compile();
+    } catch (error) {
+      const reason = String(error.message).replace(/^\/?snippet\.[jt]sx: /, '');
+      showProblem(SYNTAX_ERROR, reason);
+      console.error('Syntax error: ' + reason.split('\n')[0]);
+      return;
+    }
+
+    /* ---- run ---- */
+
+    // Snippets often use hooks without importing them. These are parameters of an outer
+    // function, so a snippet that does declare its own useState or React still works.
+    const names = Object.keys(React).filter((name) => /^[A-Za-z]+$/.test(name) && name !== 'version');
+    const vcs = { load, main: null, fallback: null, markup: [] };
+    let started = false;
+    let finished = false;
+    window.__vcsRun = (snippet) => {
+      started = true;
+      try {
+        snippet(vcs, React, ReactDOM, ReactDOM.createRoot, ReactDOM.createPortal, ...names.map((name) => React[name]));
+        finished = true;
+      } catch (error) {
+        showCrash(error);
+        console.error(error);
+      }
+    };
+    // A script element rather than eval, so previews keep working if Venice ever blocks eval.
+    const script = document.createElement('script');
+    script.text = `__vcsRun(function(__vcs,React,ReactDOM,createRoot,createPortal,${names.join(',')}){(function(){${code}
+;__vcs.fallback=${fallback};})()});
+//# sourceURL=snippet.jsx`;
+    const onRefused = (event) => {
+      if (!started) showProblem(SYNTAX_ERROR, event.message.replace(/^Uncaught SyntaxError: (?:Failed to execute .*?: )?/, ''));
+    };
+    window.addEventListener('error', onRefused);
+    document.body.append(script);
+    window.removeEventListener('error', onRefused);
+    if (!finished || mounted || mountsItself) return;
+
+    const isComponent = (value) => typeof value === 'function' || Boolean(value && value.$$typeof && !React.isValidElement(value));
+    const main = isComponent(vcs.main) || React.isValidElement(vcs.main) ? vcs.main : null;
+    let view = null;
+    if (!main && fallback !== 'App' && vcs.markup.length) {
+      view = React.createElement(React.Fragment, null, ...vcs.markup);
+    } else if (React.isValidElement(main)) {
+      view = main;
+    } else if (main || vcs.fallback) {
+      const component = main || vcs.fallback;
+      missingProps = typeof component === 'function' && component.length > 0;
+      view = React.createElement(component);
+    }
+    if (view) ReactDOM.createRoot(document.getElementById('root')).render(view);
+    else showProblem('Nothing to show', "This snippet ran, but it doesn't contain a component to display.");
+  }
+
+  // Source code as a string that is safe inside a script tag: with every "<" escaped,
+  // nothing in it can close the tag early.
+  function asScriptString(code) {
+    return JSON.stringify(code)
+      .replace(/</g, '\\u003c')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
+  }
+
   /* -------------------------------------------------- doc builders */
 
   function frameDoc(head, body, withShim) {
@@ -282,30 +596,6 @@
     if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => `${m}\n<head>${extra}</head>`);
     if (/<!doctype[^>]*>/i.test(html)) return html.replace(/<!doctype[^>]*>/i, (m) => `${m}\n<head>${extra}</head>`);
     return frameDoc(extra, html, false);
-  }
-
-  function stripModuleSyntax(code) {
-    let src = code
-      .replace(/^[ \t]*import\s+['"][^'"]+['"];?[ \t]*$/gm, '')
-      .replace(/^[ \t]*import\s+(?:type\s+)?(?:\*\s+as\s+\w+|\w+(?:\s*,\s*\{[^}]*\})?|\{[^}]*\})\s+from\s+['"][^'"]+['"];?[ \t]*$/gm, '');
-
-    let defaultName = null;
-    src = src.replace(/^[ \t]*export\s+default\s+(function|class)\s+([A-Z]\w*)/m, (_, kw, name) => {
-      defaultName = name;
-      return `${kw} ${name}`;
-    });
-    if (!defaultName) {
-      src = src.replace(/^[ \t]*export\s+default\s+/m, () => {
-        defaultName = '__VC_Default__';
-        return 'const __VC_Default__ = ';
-      });
-    }
-
-    src = src
-      .replace(/^[ \t]*export\s+(?=(?:const|let|var|function|class|async)\b)/gm, '')
-      .replace(/^[ \t]*export\s*\{[^}]*\};?[ \t]*$/gm, '');
-
-    return { src, defaultName };
   }
 
   function rewriteNodeCliImports(code) {
@@ -328,14 +618,6 @@
           return `const {${mapped}} = require('${mod}');`;
         }
       );
-  }
-
-  function findFallbackComponent(src) {
-    if (/\b(?:function|class|const|let|var)\s+App\b/.test(src)) return 'App';
-    const re = /\b(?:function|class|const|let|var)\s+([A-Z][A-Za-z0-9_]*)\b/g;
-    let m;
-    while ((m = re.exec(src))) return m[1];
-    return null;
   }
 
   function buildNodeCliDoc(code, withShim) {
@@ -844,17 +1126,11 @@ ${safe}
     }
 
     if (kind === 'jsx') {
-      const { src, defaultName } = stripModuleSyntax(code);
-      const comp = defaultName || findFallbackComponent(src);
-      const alreadyMounts = /createRoot\s*\(|ReactDOM\.render\s*\(/.test(stripComments(src));
-      const mount = alreadyMounts || !comp
-        ? ''
-        : `var __r=document.getElementById('root');if(__r&&typeof ${comp}!=='undefined'){ReactDOM.createRoot(__r).render(React.createElement(${comp}));}`;
-      const safe = src.replace(/<\/script/gi, '<\\/script');
       const tw = looksTailwind(code) ? TAILWIND_CDN : '';
+      const lang = block.lang === 'ts' ? 'tsx' : block.lang;
       return frameDoc(
         `${REACT_CDN}${tw}<style>html,body{margin:0}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}</style>`,
-        `<div id="root"></div><script type="text/babel" data-presets="react">(function(useState,useEffect,useRef,useMemo,useCallback,useReducer,useContext,useLayoutEffect,Fragment,memo,createContext,forwardRef){(function(){try{\n${safe}\n${mount}\n}catch(e){console.error(e);}})();})(React.useState,React.useEffect,React.useRef,React.useMemo,React.useCallback,React.useReducer,React.useContext,React.useLayoutEffect,React.Fragment,React.memo,React.createContext,React.forwardRef);<\/script>`,
+        `<div id="root"></div><script>(${reactRunner})(${asScriptString(code)}, ${JSON.stringify(lang)});<\/script>`,
         withShim
       );
     }
