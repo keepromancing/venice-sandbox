@@ -3451,9 +3451,14 @@ export function getWinner(board) {
   #btn-error { background: #3a1a20; border-color: #7f3640; color: #ffc2c2; }
   #btn-error:hover { background: #55242c; color: #fff; }
   #btn-close { margin-left: auto; }
+  #btn-full svg { display: none; vertical-align: -2px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+  /* On a phone, everything has to fit into two rows. */
   @media (max-width: 768px) {
     .bar { column-gap: 4px; }
     .btn { padding: 4px 7px; }
+    #btn-full { padding: 4px 9px; }
+    #btn-full svg { display: inline; }
+    #btn-full span { display: none; }
   }
   .notice {
     padding: 7px 10px; background: #2b2110; border-bottom: 1px solid #574218;
@@ -3496,7 +3501,7 @@ export function getWinner(board) {
     <button class="btn" id="btn-share" title="Put the program into a link">Share</button>
     <button class="btn" id="btn-copy" title="Copy raw source">Copy</button>
     <button class="btn" id="btn-save" title="Download file">Save .html</button>
-    <button class="btn" id="btn-full">Full screen</button>
+    <button class="btn" id="btn-full"><svg viewBox="0 0 16 16" width="12" height="12"><path/></svg><span></span></button>
     <button class="btn" id="btn-error" title="Copy the error and the lines around it, to paste back to Venice" hidden>Copy error</button>
     <button class="btn" id="btn-close" title="Close">✕</button>
   </div>
@@ -3879,12 +3884,17 @@ export function getWinner(board) {
   function setFull(full) {
     elPanel.classList.toggle('full', full);
     elLauncher.classList.toggle('panel-full', full);
-    elFull.textContent = full ? 'Exit full screen' : 'Full screen';
+    const name = full ? 'Exit full screen' : 'Full screen';
+    elFull.title = name;
+    elFull.querySelector('span').textContent = name;
+    elFull.querySelector('path').setAttribute('d', full ? 'M6 1v5H1M15 6h-5V1M10 15v-5h5M1 10h5v5' : 'M1 6V1h5M10 1h5v5M15 10v5h-5M6 15H1v-5'); // four corners
     try { localStorage.setItem(FULL_KEY, full ? '1' : ''); } catch { /* it just won't be remembered */ }
   }
 
   elFull.addEventListener('click', () => setFull(!elPanel.classList.contains('full')));
-  try { if (localStorage.getItem(FULL_KEY)) setFull(true); } catch { /* start in the normal size */ }
+  let startsFull = false;
+  try { startsFull = Boolean(localStorage.getItem(FULL_KEY)); } catch { /* start in the normal size */ }
+  setFull(startsFull);
 
   // On a phone the button would sit on Venice's message box, so keep it just above. The
   // stylesheet has a fallback for when the box can't be found.

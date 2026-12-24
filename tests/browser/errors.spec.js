@@ -87,5 +87,7 @@ test.describe('the buttons on a phone', () => {
     await expect(venice.ui('btn-error')).toBeVisible();
     const rows = () => venice.ui('panel').evaluate((panel) => new Set(Array.from(panel.querySelectorAll('.bar > *:not([hidden])'), (part) => Math.round(part.getBoundingClientRect().top / 20))).size);
     expect(await rows()).toBe(2);
+    await venice.ui('btn-full').click();
+    expect(await rows()).toBe(2);
   });
 });
