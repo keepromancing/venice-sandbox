@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Venice Live Code Sandbox
 // @namespace    local.venice.sandbox
-// @version      1.6.0
+// @version      1.6.1
 // @description  Sandboxed live preview drawer (including interactive Node CLI terminal) for code blocks on venice.ai
 // @match        https://venice.ai/*
 // @match        https://*.venice.ai/*
@@ -635,7 +635,7 @@
   // Models save themselves some typing: "// ... rest of the code stays the same", "const LINES = [...]".
   // A function with nothing but "// ..." in it is only an example, though.
   function looksCut(code) {
-    const says = /(?:\/\/|\/\*|<!--)[\s*.…]*(?:the |your |all )?(?:rest|remaining|existing|previous|other)\b[^\n]{0,50}\b(?:code|unchanged|same|here|before|stays?|remains?|functions?|styles?|rules|imports|logic|components?|handlers?|markup|content)\b/i;
+    const says = /(?:\/\/|\/\*|<!--)[\s*.…]*(?:the |your |all )?(?:(?:rest|remaining|existing|previous|other)\b[^\n]{0,50}\b(?:code|unchanged|same|here|before|stays?|remains?|functions?|styles?|rules|imports|logic|components?|handlers?|markup|content)|(?:rest|remaining|existing|previous)\b[^\n]{0,50}\bexports)\b/i;
     const cuts = Array.from(code.matchAll(/(\S?)\s*(?:\/\/|\{?\/\*|<!--)[ *]*(?:\.{3}|…)[ *]*(?:\*\/\}?|-->)?[ \t]*(?:\n\s*(\S)|$)/g));
     return says.test(code) || cuts.some(([, before, after]) => !(before === '{' && after === '}'));
   }
@@ -702,6 +702,21 @@
     }
     const alike = share(old.rows, file.rows);
     return kept >= 0.6 && (old.role === 'style' || alike >= (old.marks.size > 1 ? 0.4 : 0.6));
+  }
+
+  // Whether a script only passes on what's in other files, like most that are called index.ts
+  const passesOn = (file) => file.role === 'script' && file.hasExports && file.needs.length > 0 && !file.declared.size && !file.acts;
+
+  // More lines for such a file go behind the old ones, and the two are complete. Returns nothing if
+  // the file is a new version already, with most of the names that the old one has to offer. In
+  // doubt it isn't: a missing name can break the program, and one too many does no harm.
+  function addTo(old, file) {
+    const offers = ({ gives, hasMain, needs }) => new Set([...gives, ...(hasMain ? ['default'] : []), ...needs.filter(({ names }) => names[0] === '*').map(({ path }) => `* from ${path}`)].filter((name) => name !== '*'));
+    if (replaces(file, old) && share(offers(old), offers(file)) > 0.5) return '';
+    const isKnown = (line) => /^(?:import|export)\b.*['"];?$/.test(line) && old.rows.has(line);
+    const more = file.code.split('\n').filter((line) => !isKnown(line.trim()) && !looksCut(line)).join('\n').trim();
+    const isNew = share(offers(readScript(more)), offers(old)) === 0;
+    return more && isNew ? `${old.code.trimEnd()}\n${more}` : '';
   }
 
   // Whether a file is only a part of a longer one, like the lines that an explanation quotes
@@ -874,6 +889,15 @@
   // project as it was before, and then in all earlier answers.
   function assemble({ pages = [], start = null }, base, { own, beside, before, isTaken }) {
     const old = base ? base.files : [];
+    const completed = (file) => {
+      if (!passesOn(file)) return file;
+      const known = old.filter(passesOn);
+      const before = file.name ? byName(known.filter((one) => isSameFile(one.name, file.name)), file.name, 'script', file) : known.length === 1 && known[0];
+      const code = before && addTo(before, file);
+      return code ? { ...file, ...readFile(file.lang, code, [], file.name || before.name), code, isPart: false } : file;
+    };
+    own = own.map(completed);
+    beside = beside.map(completed);
     // Lines to change in a script that the project already has can't be put in. It stays as it was.
     const isLeftOut = (file) => file.name && old.some((one) => one.at !== file.at && isSameFile(one.name, file.name) && lacksExports(file, one));
     const news = [own, beside].map((list) => list.filter((file) => !isLeftOut(file)));
@@ -1109,8 +1133,7 @@
     if (start) {
       startWith(start);
       // An index.ts that only passes on what's in the project is a part of it, even if nothing asks for it.
-      const isIndex = (file) => file.role === 'script' && !file.isPart && file.hasExports && !file.declared.size && !file.acts && file.needs.length > 0;
-      if (used.size > 1) [...own, ...old].filter(isIndex).forEach((file) => {
+      if (used.size > 1) [...own, ...old].filter((file) => passesOn(file) && !file.isPart).forEach((file) => {
         const there = [...used.values()];
         const targets = file.needs.map((need) => need.local && byName(there, need.path, 'script', file));
         if (!targets.every(Boolean) || there.some(({ at, name }) => at === file.at || name === file.name)) return;

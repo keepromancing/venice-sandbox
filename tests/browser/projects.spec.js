@@ -9,6 +9,7 @@ const press = (...names) => async (preview) => { for (const name of names) await
 const RUNS = {
   'add-component': [/^\s*BANANA\s*$/],
   'add-styles': [/Ada/, null, ['.name', 'rgb(255, 0, 255)']],
+  'add-to-index': [/Moves so far: 1\s+O moves/, click('button')],
   'babel-in-page': [/n is 2/, click('button')],
   'barrel-and-context': [/Theme: dark/, click('button'), ['button', 'rgb(0, 0, 77)']],
   'circle-of-imports': [/Ada 1, Ada 2/],
