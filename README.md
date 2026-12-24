@@ -1,1 +1,44 @@
-# venice-sandbox
+# Venice Live Code Sandbox
+
+A userscript that adds a live preview to the code blocks on [venice.ai](https://venice.ai). Ask Venice for a small app or game, tap **Sandbox**, and it runs right there in a panel.
+
+## Install
+
+You need a userscript manager. It was tested with [Violentmonkey](https://violentmonkey.github.io/) in Firefox.
+
+1. In that browser, open [venice-sandbox.user.js](https://raw.githubusercontent.com/keepromancing/venice-sandbox/main/venice-sandbox.user.js).
+2. Tap **Install**, then reload Venice.
+
+If you see plain code instead of an install page, open Violentmonkey, tap **+**, then **Install from URL**, and paste the link.
+
+## Update
+
+Tap the update icon next to the script in Violentmonkey, or open the link again. Violentmonkey also checks on its own, once a day by default.
+
+## Go back to an older version
+
+Open one of these links and install it over the current one. It stays on that version until you open the main link again.
+
+- [1.2.1](https://raw.githubusercontent.com/keepromancing/venice-sandbox/v1.2.1/venice-sandbox.user.js)
+- [1.2.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/v1.2.0/venice-sandbox.user.js)
+
+## What it can preview
+
+- HTML, SVG and CSS
+- JavaScript, with its console output
+- React in a single file, as JSX or TypeScript (TSX), with or without Tailwind classes
+- Small Node programs that ask questions in a terminal
+
+Other packages, and code split over several files, won't run. The preview says so instead of staying blank.
+
+## Good to know
+
+- Previews run in a locked-down frame. They can't read the Venice page, your account or its stored data.
+- Previews can reach the internet.
+- React previews download React and Babel from unpkg.com, and Tailwind from cdn.tailwindcss.com.
+- In Firefox, an endless loop in a preview freezes the whole Venice tab. In Chrome on a computer it only freezes the preview.
+
+## Changing the script
+
+- Raise `@version` with every change. Violentmonkey ignores an update without a higher number.
+- `main` is what gets installed, so try a change on a branch first.
