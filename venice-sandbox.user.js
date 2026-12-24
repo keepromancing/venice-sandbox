@@ -3455,7 +3455,7 @@ export function getWinner(board) {
   /* On a phone, everything has to fit into two rows. */
   @media (max-width: 768px) {
     .bar { column-gap: 4px; }
-    .btn { padding: 4px 7px; }
+    .btn { padding: 4px 6px; }
     #btn-full { padding: 4px 9px; }
     #btn-full svg { display: inline; }
     #btn-full span { display: none; }
