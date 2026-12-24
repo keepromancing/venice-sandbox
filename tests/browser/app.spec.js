@@ -1,6 +1,8 @@
 // The page in app/, which runs the same script on answers that are pasted in
 const { test, expect } = require('../support/venice');
-const { chat } = require('../support/answers');
+const { chat, chats } = require('../support/answers');
+const { pack, unpack } = require('../support/script');
+const { FIRST_LINK, FIRST_PROGRAM } = require('../snippets/links');
 
 const PAGE = 'https://keepromancing.github.io/venice-sandbox/app/';
 const [react] = chat('react-vite').answers;
@@ -129,4 +131,49 @@ test('takes what other apps share, and opens without a connection', async ({ ven
   await expect(page.locator('article')).toHaveCount(2);
   await venice.ui('launcher').click();
   await venice.until((seen) => /From a file/.test(seen.text));
+});
+
+test.describe('links with a program in them', () => {
+  test('open the program on its own', async ({ venice, page }) => {
+    const paste = await open(page);
+    await paste('```html\n<h1>My own page</h1>\n```');
+    await venice.until((seen) => /My own page/.test(seen.text));
+    // In a tab that already has the page, only the part behind the # changes.
+    await Promise.all([page.waitForEvent('load'), page.evaluate((link) => { location.hash = link; }, FIRST_LINK)]);
+    await venice.until((seen) => /Frohe Weihnachten, 2026! 🎄/.test(seen.text) && /\[3 files\] Snow globe/.test(seen.block) && !seen.log.length);
+    await (await venice.preview()).getByRole('button', { name: 'Shake it' }).click();
+    await venice.until((seen) => /Shaken 1 times/.test(seen.text));
+    await expect(page).toHaveTitle('Snow globe – Code Sandbox');
+    await expect(page.locator('article header')).toHaveText(['The code']);
+    await expect(page.locator('footer')).toContainText('Someone sent you this program as a link.');
+    await expect(page.locator('#box')).toBeHidden();
+    // It can be passed on, and it doesn't mix with what was pasted here.
+    expect(await venice.copied('btn-share', 'Link copied')).toBe(`${PAGE}#${FIRST_LINK}`);
+    await venice.ui('btn-close').click();
+    await page.getByRole('link', { name: 'Run code from your own AI chat' }).click();
+    await expect(page.locator('article header')).toHaveText([/^Answer 1/]);
+    await expect(page.locator('article')).toContainText('My own page');
+  });
+
+  test('come out the same in every browser', async ({ page }) => {
+    await page.goto(PAGE);
+    const text = chats.flatMap(({ answers }) => answers).join('\n').slice(0, 60000);
+    const unpacked = await page.evaluate((link) => document.getElementById('venice-sandbox-host').unpack(link), pack(text));
+    expect(unpacked === text).toBe(true);
+    expect(unpack(FIRST_LINK)).toBe(FIRST_PROGRAM);
+  });
+
+  test('say so if a part of them is missing', async ({ venice, page }) => {
+    await page.goto(`${PAGE}#${FIRST_LINK.slice(0, 200)}`);
+    await expect(page.getByRole('status')).toContainText('A part of this link is missing.');
+    await expect(venice.ui('panel')).toBeHidden();
+    await expect(page.locator('#box')).toBeVisible();
+  });
+
+  test('can be pasted in, with the message around them', async ({ venice, page }) => {
+    const paste = await open(page);
+    await paste(`Look what I made: ${PAGE}#${FIRST_LINK} It's a snow globe.`);
+    await venice.until((seen) => /Shaken 0 times/.test(seen.text));
+    await expect(page.locator('article')).toHaveCount(1);
+  });
 });

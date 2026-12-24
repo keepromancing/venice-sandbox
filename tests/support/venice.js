@@ -60,12 +60,12 @@ class Venice {
   }
 
   // Presses a button, and returns what that puts on the clipboard.
-  async copied(button) {
+  async copied(button, done = 'Copied') {
     await this.page.evaluate(() => {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { window.copied = text; } } });
     });
     await this.ui(button).click();
-    await expect(this.ui(button)).toHaveText('Copied');
+    await expect(this.ui(button)).toHaveText(done);
     return this.page.evaluate(() => window.copied);
   }
 

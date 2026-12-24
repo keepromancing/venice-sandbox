@@ -23,5 +23,7 @@ module.exports = defineConfig({
     { name: 'logic', testDir: 'tests/logic' },
     { name: 'chrome', testDir: 'tests/browser', use: { browserName: 'chromium', launchOptions: { args: ['--ignore-certificate-errors'] } } },
     { name: 'firefox', testDir: 'tests/browser', use: { browserName: 'firefox' } },
+    // The page in app/ has to work for everybody who gets a link, so that one also runs in Safari's engine.
+    { name: 'safari', testDir: 'tests/browser', testMatch: 'app.spec.js', use: { browserName: 'webkit' } },
   ],
 });

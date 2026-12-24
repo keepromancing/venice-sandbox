@@ -26,6 +26,8 @@ jobs:
             browser: chromium
           - part: firefox
             browser: firefox
+          - part: safari
+            browser: webkit
     steps:
       - uses: actions/checkout@v7
         with:

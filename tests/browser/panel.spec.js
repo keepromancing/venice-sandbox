@@ -1,6 +1,8 @@
 const { test, expect } = require('../support/venice');
 const { code } = require('../snippets/code');
 const chat = require('../snippets/chat');
+const { chat: answersOf } = require('../support/answers');
+const { unpack } = require('../support/script');
 
 test.describe('starting and stopping previews', () => {
   const ticking = {
@@ -121,5 +123,49 @@ test.describe('on a phone', () => {
     const preview = await venice.preview();
     await preview.locator('.cell').first().click();
     await expect(preview.locator('.grid')).toHaveText(/X.*O/s);
+  });
+});
+
+test.describe('sharing a program', () => {
+  const PLAYER = 'https://keepromancing.github.io/venice-sandbox/app/#';
+
+  test('a computer copies a link with all files in it', async ({ venice }) => {
+    await venice.openChat(answersOf('react-vite').answers);
+    const link = await venice.copied('btn-share', 'Link copied');
+    expect(link.startsWith(PLAYER)).toBe(true);
+    const text = unpack(link.slice(PLAYER.length));
+    expect(text.match(/^```\w+:.*$/gm)).toEqual(['```jsx:src/main.jsx', '```jsx:src/App.jsx', '```jsx:src/components/Board.jsx', '```jsx:src/components/Square.jsx', '```js:src/utils/winner.js', '```css:src/App.css']);
+    await expect(venice.ui('btn-share')).toHaveText('Share');
+  });
+
+  test('a phone opens its own menu for that', async ({ venice, page }) => {
+    await page.addInitScript(() => {
+      const { matchMedia } = window;
+      window.matchMedia = (query) => (query === '(pointer: coarse)' ? { matches: true } : matchMedia.call(window, query));
+      const share = async (data) => {
+        window.shared = data;
+        if (window.fails) throw new DOMException('', window.fails);
+      };
+      Object.defineProperty(navigator, 'share', { configurable: true, value: share });
+    });
+    await venice.open([{ label: 'html', code: '<title>Bubbles</title>\n<p>Pop!</p>' }]);
+    await venice.ui('btn-share').click();
+    await expect.poll(() => page.evaluate(() => window.shared?.title)).toBe('Bubbles');
+    expect(unpack((await page.evaluate(() => window.shared.url)).slice(PLAYER.length))).toBe('```html\n<title>Bubbles</title>\n<p>Pop!</p>\n```');
+    // Closing the menu is fine. If it can't open, the link gets copied.
+    await page.evaluate(() => { window.fails = 'AbortError'; window.shared = null; });
+    await venice.ui('btn-share').click();
+    await expect.poll(() => page.evaluate(() => Boolean(window.shared))).toBe(true);
+    await expect(venice.ui('btn-share')).toHaveText('Share');
+    await page.evaluate(() => { window.fails = 'NotAllowedError'; });
+    expect(await venice.copied('btn-share', 'Link copied')).toContain(PLAYER);
+  });
+
+  test('only what can run has a link, if it is not too big', async ({ venice }) => {
+    await venice.open([{ label: 'python', code: "print('hello there')" }, { label: 'html', code: `<p>Long</p><!-- ${'x'.repeat(200000)} -->` }]);
+    await venice.ui('btn-share').click();
+    expect((await venice.look()).notice).toContain('too big for a link');
+    await venice.ui('select').selectOption('0');
+    await expect(venice.ui('btn-share')).toBeHidden();
   });
 });
