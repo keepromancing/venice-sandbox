@@ -172,7 +172,7 @@ test.describe('links with a program in them', () => {
 
   test('can be pasted in, with the message around them', async ({ venice, page }) => {
     const paste = await open(page);
-    await paste(`Look what I made: ${PAGE}#${FIRST_LINK} It's a snow globe.`);
+    await Promise.all([page.waitForEvent('load'), paste(`Look what I made: ${PAGE}#${FIRST_LINK} It's a snow globe.`)]);
     await venice.until((seen) => /Shaken 0 times/.test(seen.text));
     await expect(page.locator('article')).toHaveCount(1);
   });
