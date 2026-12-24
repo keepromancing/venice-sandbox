@@ -165,6 +165,27 @@ test.describe('the panel with a project', () => {
     await venice.until((seen) => /0\.0/.test(seen.text) && !seen.notice);
   });
 
+  test('adds a few rules, and says which piece of a file is left out', async ({ venice }) => {
+    const [first] = chat('react-vite').answers;
+    const [app] = first.split('**src/App.jsx**\n\n')[1].split('\n\n**');
+    await venice.openChat([first, `**src/App.jsx**\n${app.replace('Next player', 'Up next')}\n\nIn src/App.css:\n\`\`\`css\n.square {\n  color: rgb(9, 8, 7);\n}\n\`\`\``]);
+    await venice.until((seen) => /Up next: X/.test(seen.text) && !seen.notice);
+    const square = (await venice.preview()).locator('.square >> nth=0');
+    await expect(square).toHaveCSS('color', 'rgb(9, 8, 7)');
+    await expect(square).toHaveCSS('width', '60px');
+    await venice.openChat([first, `**src/App.jsx**\n${app.replace('Next player', 'Up next')}\n\nIn src/components/Board.jsx:\n\`\`\`jsx\n<div className="board wide">\n\`\`\``]);
+    await venice.until((seen) => /Up next: X/.test(seen.text) && /also changes a piece of src\/components\/Board\.jsx/.test(seen.notice));
+    await venice.openChat([first, "**src/Hint.jsx**\n```jsx\nexport default function Hint({ text }) {\n  return <p className=\"hint\">{text.trim()}</p>;\n}\n```\n\nIn src/App.jsx:\n```jsx\nimport Hint from './Hint';\n\n<Hint text=\"Three in a row wins.\" />\n```\n\nIn src/App.css:\n```css\n.hint {\n  color: gray;\n}\n```"]);
+    await venice.until((seen) => /Next player: X/.test(seen.text) && /only changes a piece of src\/App\.jsx/.test(seen.notice));
+  });
+
+  test('adds rules to a CSS module', async ({ venice }) => {
+    await venice.openChat([...chat('css-modules').answers, 'In Card.module.css:\n```css\n.box {\n  letter-spacing: 3px;\n}\n```']);
+    const card = (await venice.preview()).locator('text=card').first();
+    await expect(card).toHaveCSS('letter-spacing', '3px');
+    await expect(card).toHaveCSS('color', 'rgb(11, 0, 0)');
+  });
+
   test('links lead to the other pages', async ({ venice }) => {
     await venice.openChat([chat('two-pages').answers[0].replace('<h1>About us</h1>', '<h1>About us</h1>\n  <button onclick="missing()">?</button>')]);
     await venice.until((seen) => /Welcome home/.test(seen.text));

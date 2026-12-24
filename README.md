@@ -21,6 +21,7 @@ Tap the update icon next to the script in Violentmonkey, or open the link again.
 
 Open one of these links and install it over the current one. It stays on that version until you open the main link again.
 
+- [1.5.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/d91de1e575d7645d86269673b098c411d2e57234/venice-sandbox.user.js)
 - [1.4.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/6261ef239f10719a5febd326b927e2165f1ae37e/venice-sandbox.user.js)
 - [1.3.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/a78f82398cb2690f6f81c30c409345bb2f2b5da2/venice-sandbox.user.js)
 - [1.2.2](https://raw.githubusercontent.com/keepromancing/venice-sandbox/7d63b7893dacc9af9158f30368081eda9f88c392/venice-sandbox.user.js)
@@ -43,7 +44,7 @@ When an answer has several files, the list shows them as one project, like **2â€
 
 - File names help, but it works without them. The script looks at what each file asks for and what the others offer.
 - If a later answer only sends the file it changed, that gives a new version of the project with the other files as they were.
-- If an answer only sends a few lines to replace, the preview can't put them in. It tells you, and you can ask Venice for the complete file.
+- If an answer only sends a few CSS rules, they are added to the stylesheet. A few lines for a page or a script can't be put in. The preview tells you, and you can ask Venice for the complete file.
 - Models that think first often write drafts while they do. Those are at the end of the list, under **Drafts from the thinking**, and never get into a project.
 - **Code** shows all files, and **Copy** copies them with their names.
 - **Save .html** makes one file that works on its own.
