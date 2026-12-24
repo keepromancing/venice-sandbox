@@ -1,5 +1,6 @@
 const { execFileSync } = require('child_process');
 const { test, expect, USERSCRIPT, ROOT } = require('../support/venice');
+const { inPreview } = require('../support/script');
 const { devDependencies } = require('../../package.json');
 
 const versionOf = (script) => /^\/\/ @version\s+(\d+\.\d+\.\d+)$/m.exec(script)[1].split('.').map(Number);
@@ -44,4 +45,9 @@ test('the links to those libraries still work', async () => {
       if (link.includes('unpkg.com')) expect(response.headers.get('access-control-allow-origin'), link).toBe('*');
     }).toPass({ timeout: 20000 });
   }
+});
+
+// They are copied into the page, inside a script tag.
+test('functions that run in the preview can be put into a page', () => {
+  for (const [name, run] of Object.entries(inPreview)) expect(String(run), name).not.toMatch(/<\/script|<!--/i);
 });

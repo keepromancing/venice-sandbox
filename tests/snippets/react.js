@@ -243,9 +243,41 @@ export default function App() { return <Camera size={24} />; }`, says(/lucide-re
 import { motion } from 'framer-motion';
 export default function App() { return <motion.div>x</motion.div>; }`, says(/framer-motion/)],
 
-  ['wrong container id', 'jsx', code`
+  ['a context that provides its value itself, as in React 19', 'jsx', code`
+import { createContext, use, useContext, useState } from 'react';
+const Theme = createContext('light');
+function Name() { return <b>{useContext(Theme)} {use(Theme)}</b>; }
+export default function App() {
+  const [theme] = useState('dark');
+  return <Theme value={theme}><Name /><Theme.Consumer>{(value) => <i> {value}</i>}</Theme.Consumer></Theme>;
+}`, draws('dark dark dark')],
+
+  ['ref as an ordinary prop, as in React 19', 'jsx', code`
+import { useEffect, useRef, useState } from 'react';
+function Field({ ref, label }) { return <input ref={ref} aria-label={label} defaultValue="found" />; }
+class Old extends React.Component { name = 'class'; render() { return null; } }
+export default function App() {
+  const field = useRef(null);
+  const old = useRef(null);
+  const [text, setText] = useState('');
+  useEffect(() => { setText(field.current.value + ' ' + old.current.name); }, []);
+  return <p><Field ref={field} label="x" /><Old ref={old} />{text}</p>;
+}`, draws('found class')],
+
+  ['use() waits for a promise', 'jsx', code`
+import { Suspense, use } from 'react';
+const answer = new Promise((resolve) => setTimeout(() => resolve('done'), 100));
+function Answer() { return <p>{use(answer)}</p>; }
+export default function App() { return <Suspense fallback={<p>waiting</p>}><Answer /></Suspense>; }`, draws('done')],
+
+  ['draws in an element with another name', 'jsx', code`
+import { createRoot } from 'react-dom/client';
+function App() { return <p>other box</p>; }
+createRoot(document.getElementById('app')).render(<App />);`, says(/^\s*other box\s*$/)],
+
+  ['no element to draw in', 'jsx', code`
 function App() { return <p>x</p>; }
-ReactDOM.createRoot(document.getElementById('nope')).render(<App />);`, says(/container is not a DOM element/i)],
+ReactDOM.createRoot(document.querySelector('.nope')).render(<App />);`, says(/container is not a DOM element/i)],
 
   ['nothing to show', 'jsx', code`
 const add = (a, b) => a + b;

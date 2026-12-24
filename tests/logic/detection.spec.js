@@ -1,5 +1,5 @@
 const { test, expect } = require('../support/venice');
-const { detectLang, previewKindFor, looksWhole, titleFor } = require('../support/script');
+const { readBlock, titleFor } = require('../support/script');
 const unlabelled = require('../snippets/unlabelled');
 const react = require('../snippets/react');
 const longer = require('../snippets/longer');
@@ -9,9 +9,8 @@ const { code } = require('../snippets/code');
 const FAMILY = { html: 'html', svg: 'html', jsx: 'react', tsx: 'react', js: 'script', ts: 'script', css: 'css' };
 
 function judge(text, label = '') {
-  const lang = label || detectLang(null, null, text);
-  const kind = previewKindFor(lang, text);
-  return { lang, kind, whole: looksWhole(text, kind) };
+  const { lang, kind, whole } = readBlock(label, text);
+  return { lang, kind, whole };
 }
 
 test.describe('code without a language label', () => {
@@ -41,6 +40,10 @@ test('names in the list say what a block is', () => {
     ['const WIN = [[0,1,2]];', 'js', "(() => {\n  'use strict';\n\n  const WIN = [[0,1,2]];\n})();"],
     ['Fibonacci numbers', 'python', '# Fibonacci numbers\ndef fib(n):\n    pass'],
     ['Buttons', 'css', '/* Buttons */\n.btn { color: red }'],
+    ['Types', 'ts', "import x from './x';\n\n/* ------- *\n * Types\n * ------- */\n\ntype Player = 1 | 2;"],
+    ['Board', 'jsx', '/* ======= *\n * Styles\n * ======= */\nexport default function Board() { return <p>x</p>; }'],
+    ['Settings', 'js', '// =========\n// Settings\n// =========\nlet speed = 3;'],
+    ['* {', 'css', '* {\n  margin: 0;\n}'],
   ]) expect(titleFor(text, lang)).toBe(name);
 });
 

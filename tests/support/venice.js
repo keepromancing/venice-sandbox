@@ -2,6 +2,7 @@
 const { test: base, expect } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
+const { toHtml } = require('./answers');
 
 const ROOT = path.join(__dirname, '..', '..');
 const USERSCRIPT = fs.readFileSync(path.join(ROOT, 'venice-sandbox.user.js'), 'utf8');
@@ -12,9 +13,24 @@ class Venice {
   }
 
   // Puts code blocks into a chat, starts the userscript and opens its panel.
-  async open(blocks, { panel = true, script = USERSCRIPT } = {}) {
+  async open(blocks, options) {
     await this.page.goto('https://venice.ai/chat');
     await this.add(blocks);
+    await this.start(options);
+  }
+
+  // The same with whole answers, including the text around their code
+  async openChat(answers, { layout, labels, thinking, ...options } = {}) {
+    await this.page.goto('https://venice.ai/chat');
+    await this.write(answers, { layout, labels, thinking });
+    await this.start(options);
+  }
+
+  async write(answers, options) {
+    await this.page.evaluate((html) => { document.getElementById('chat').innerHTML = html; }, toHtml(answers, options));
+  }
+
+  async start({ panel = true, script = USERSCRIPT } = {}) {
     await this.page.addScriptTag({ content: script });
     if (panel) await this.ui('launcher').click();
   }
@@ -35,6 +51,22 @@ class Venice {
   // A button or other part of the panel
   ui(id) {
     return this.page.locator(`#${id}`);
+  }
+
+  // The programs in the list, newest first, or another part of it
+  ready(label = 'Ready to run') {
+    return this.ui('select').evaluate((select, group) => Array.from(select.options)
+      .filter(({ parentElement }) => parentElement === select || parentElement.label === group).map((option) => option.textContent), label);
+  }
+
+  // Presses a button, and returns what that puts on the clipboard.
+  async copied(button) {
+    await this.page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { window.copied = text; } } });
+    });
+    await this.ui(button).click();
+    await expect(this.ui(button)).toHaveText('Copied');
+    return this.page.evaluate(() => window.copied);
   }
 
   // The preview that is running now
