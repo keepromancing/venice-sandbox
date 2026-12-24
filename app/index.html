@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Code Sandbox</title>
 <meta name="description" content="Paste an answer from an AI chat, and the code in it runs.">
+<meta property="og:title" content="Code Sandbox">
+<meta property="og:description" content="Open the link, and the program in it starts.">
+<meta property="og:image" content="https://keepromancing.github.io/venice-sandbox/app/icon-512.png">
 <meta name="theme-color" content="#0f1216">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
@@ -21,7 +24,7 @@
   h1 { margin: 12px auto 16px; font-size: 26px; line-height: 1.2; }
   #start ol { padding-left: 22px; }
   #start li { margin: 8px 0; }
-  #start p { color: #aab2c5; font-size: 14px; }
+  #start p, #theirs p { color: #aab2c5; font-size: 14px; }
   article { margin-bottom: 16px; border: 1px solid #2a3040; border-radius: 12px; background: #14171f; overflow: hidden; }
   article header { display: flex; align-items: center; justify-content: space-between; padding: 8px 8px 8px 14px; background: #1d212e; font-weight: 600; font-size: 14px; }
   .prose { padding: 4px 14px 10px; font-size: 14px; }
@@ -39,13 +42,19 @@
     border: 1px solid #313849; border-radius: 10px; background: #0f1216; color: inherit; font: inherit;
   }
   .row { display: flex; gap: 8px; }
-  button {
+  button, .button {
     min-height: 44px; padding: 8px 14px; border: 1px solid #313849; border-radius: 10px;
     background: #1d212e; color: #e9ecf4; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer;
   }
+  .button { display: block; text-align: center; text-decoration: none; }
+  #theirs p { margin: 0 0 8px; line-height: 1.4; }
   #paste { flex: 1 1 auto; border: 0; background: linear-gradient(180deg, #7a59f0, #6b4ce6); color: #fff; }
   article button { min-height: 36px; padding: 4px 10px; font-size: 13px; }
   :focus-visible { outline: 2px solid #b8a6ff; outline-offset: 2px; }
+  /* On a large screen, the code goes next to the panel, not under it. */
+  @media (min-width: 769px) {
+    #start[hidden] ~ * { margin-inline: 0; max-width: min(680px, calc(100vw - min(56vw, 760px) - 48px)); }
+  }
 </style>
 </head>
 <body>
@@ -59,18 +68,26 @@
     </ol>
     <p>What you paste stays on this device. It isn't uploaded. The code that runs can reach the internet, like on any web page.</p>
   </section>
+  <h1 id="name" hidden></h1>
   <div id="answers"></div>
 </main>
 <footer>
   <div id="says" role="status"></div>
-  <textarea id="box" aria-label="Paste an answer here" placeholder="Or hold here and choose Paste" autocomplete="off" spellcheck="false"></textarea>
-  <div class="row">
-    <button id="paste">Paste answer</button>
-    <button id="clear" hidden>Start over</button>
+  <div id="own">
+    <textarea id="box" aria-label="Paste an answer here" placeholder="Or hold here and choose Paste" autocomplete="off" spellcheck="false"></textarea>
+    <div class="row">
+      <button id="paste">Paste answer</button>
+      <button id="clear" hidden>Start over</button>
+    </div>
+  </div>
+  <div id="theirs" hidden>
+    <p>Someone sent you this program as a link. It can't see anything else on your device, but never type a password into it.</p>
+    <a class="button" href="./">Run code from your own AI chat</a>
   </div>
 </footer>
-<!-- The same script that runs on Venice. It finds the code on this page and shows the panel. -->
-<script src="../venice-sandbox.user.js"></script>
+<!-- The same script that runs on Venice. It finds the code on this page and shows the panel. With its
+     version in the address, browsers can't put an old one into a new page. -->
+<script src="../venice-sandbox.user.js?v=1.6.0"></script>
 <script>
 (() => {
   'use strict';
@@ -118,17 +135,20 @@
     return element;
   }
 
-  function draw() {
+  // The answers that were pasted in, or the one that came with a link
+  function draw(shared) {
     const list = get('answers');
     list.replaceChildren();
-    answers.forEach((answer, i) => {
+    (shared ? [shared] : answers).forEach((answer, i) => {
       const box = add('article', 'assistant', list);
-      const header = add('header', '', box, `Answer ${i + 1}`);
-      add('button', '', header, 'Remove').addEventListener('click', () => {
-        answers.splice(i, 1);
-        keep();
-        draw();
-      });
+      const header = add('header', '', box, shared ? 'The code' : `Answer ${i + 1}`);
+      if (!shared) {
+        add('button', '', header, 'Remove').addEventListener('click', () => {
+          answers.splice(i, 1);
+          keep();
+          draw();
+        });
+      }
       const prose = add('div', 'prose', box);
       for (const { text, label, code } of partsOf(answer)) {
         if (text) add('p', '', prose, text.replace(/^(?:[#>]+\s+|[-*]\s+(?=\S))/, '').replace(/\*\*|`/g, ''));
@@ -139,9 +159,10 @@
         }
       }
     });
-    get('start').hidden = answers.length > 0;
-    get('clear').hidden = !answers.length;
-    panel('launcher').hidden = !answers.length;
+    const isEmpty = !shared && !answers.length;
+    get('start').hidden = !isEmpty;
+    get('clear').hidden = isEmpty;
+    panel('launcher').hidden = isEmpty;
   }
 
   function keep() {
@@ -158,6 +179,8 @@
     const answer = String(text || '').replace(/\r\n?/g, '\n').trim();
     get('box').value = '';
     if (!answer) return say('Nothing is copied yet.');
+    const [, link] = /\/venice-sandbox\/app\/(?:\?\S*)?#([\w-]+)/.exec(answer) || [];
+    if (link) return location.assign(`./#${link}`);
     if (!partsOf(answer).length) return say("There's no code in that. Copy the whole answer.");
     say('');
     if (answer !== answers[answers.length - 1]) {
@@ -205,7 +228,22 @@
     if (!panel('panel').hidden) panel('btn-close').click();
   });
 
-  draw();
+  // A link has a whole program behind the #. It's shown on its own, and never mixed with the
+  // answers that were pasted in here.
+  window.addEventListener('hashchange', () => location.reload());
+  const shared = location.hash.length > 1 && get('venice-sandbox-host').unpack(location.hash.slice(1));
+  draw(shared);
+  if (shared) {
+    get('own').hidden = true;
+    get('theirs').hidden = false;
+    run();
+    const name = panel('select').selectedOptions[0].textContent.replace(/^.*?\] | \(\d+L\)$/g, '');
+    document.title = `${name} – Code Sandbox`;
+    get('name').textContent = name;
+    get('name').hidden = false;
+  } else if (shared === null) {
+    say("A part of this link is missing. Some apps cut long ones off. Ask for it by email, or for the file from \"Save .html\".");
+  }
 
   // sw.js keeps the page working without a connection, and hands over what other apps share.
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { /* it works without */ });

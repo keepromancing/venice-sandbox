@@ -21,6 +21,7 @@ Tap the update icon next to the script in Violentmonkey, or open the link again.
 
 Open one of these links and install it over the current one. It stays on that version until you open the main link again.
 
+- [1.5.1](https://raw.githubusercontent.com/keepromancing/venice-sandbox/80950163ee1c50514a7df5c5ea6fefdbfab8183e/venice-sandbox.user.js)
 - [1.5.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/d91de1e575d7645d86269673b098c411d2e57234/venice-sandbox.user.js)
 - [1.4.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/6261ef239f10719a5febd326b927e2165f1ae37e/venice-sandbox.user.js)
 - [1.3.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/a78f82398cb2690f6f81c30c409345bb2f2b5da2/venice-sandbox.user.js)
@@ -38,6 +39,14 @@ Scripts like this only run in a browser. For apps, there's a page that runs the 
 Paste later answers the same way. If one only has the files that changed, the others stay as they were.
 
 To get the page on your home screen, open it in Chrome and choose **Add to Home screen**, then **Install**. Then it's in Android's share menu, too. What you paste stays on your device.
+
+## Share a program
+
+**Share** makes a link with the whole program in it. Whoever opens it can use the program right away, on a phone or a computer, without this script or a Venice account.
+
+- Nothing is uploaded. The program is in the link itself, behind the `#`, and browsers don't send that part to the server. Anybody who has the link can see the code.
+- A link stays the way it is. If you change the program, share it again.
+- Links get long: about 1,300 letters for a game with 170 lines, and 3,900 for one with 550. If an app cuts one off, the page says that a part is missing. Then send it by email, or send the file from **Save .html**.
 
 ## What it can preview
 
@@ -75,4 +84,4 @@ If a preview shows an error, a red **Copy error** button appears. It copies a me
 
 - Raise `@version` with every change. Violentmonkey ignores an update without a higher number.
 - `main` is what gets installed, so try a change on a branch first.
-- GitHub tests every push in Chrome and Firefox. A pull request shows the result as a green tick or a red cross. To run a test yourself: `npm install`, `npx playwright install chromium firefox`, then for example `npx playwright test tests/browser/logging.spec.js`.
+- GitHub tests every push in Chrome and Firefox, and the page for apps in Safari's engine, too. A pull request shows the result as a green tick or a red cross. To run a test yourself: `npm install`, `npx playwright install chromium firefox`, then for example `npx playwright test tests/browser/logging.spec.js`.

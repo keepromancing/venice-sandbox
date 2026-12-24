@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Venice Live Code Sandbox
 // @namespace    local.venice.sandbox
-// @version      1.5.1
+// @version      1.6.0
 // @description  Sandboxed live preview drawer (including interactive Node CLI terminal) for code blocks on venice.ai
 // @match        https://venice.ai/*
 // @match        https://*.venice.ai/*
@@ -927,7 +927,9 @@
     }
 
     function place(path, list, name) {
-      uses[path] = list.map((file, i) => use(file, name, !i ? '' : file.answer === list[0].answer ? `part ${i + 1}` : 'added'));
+      const already = new Set(used.keys());
+      const isImported = (file) => used.has(file.at) && !already.has(file.at); // by another one in the list
+      uses[path] = list.flatMap((file, i) => (isImported(file) ? [] : [use(file, name, !i ? '' : file.answer === list[0].answer ? `part ${i + 1}` : 'added')]));
       return uses[path];
     }
 
@@ -1097,7 +1099,8 @@
     }
 
     function startWith(file) {
-      use(file, `${file.main || (file.isReact ? 'App' : 'main')}.${file.isReact && file.lang === 'js' ? 'jsx' : file.lang}`);
+      const isApp = file.isReact && !file.needs.some((need) => need.local && pathMatch(need.path, 'App'));
+      use(file, `${file.main || (isApp ? 'App' : 'main')}.${file.isReact && file.lang === 'js' ? 'jsx' : file.lang}`);
       follow(file);
       return file.at;
     }
@@ -1180,11 +1183,14 @@
 
   const fullName = ({ name, note }) => (note ? `${name} (${note})` : name);
 
+  // Code between two lines of ```, or of more marks if the code has such lines itself
+  function fenced(label, code) {
+    const fence = '`'.repeat(Math.max(3, ...(code.match(/`{3,}/g) || []).map((marks) => marks.length + 1)));
+    return `${fence}${label}\n${code}\n${fence}`;
+  }
+
   // All files of a project as text, in the form that chats understand
-  const projectText = (files) => files.map((file) => {
-    const fence = '`'.repeat(Math.max(3, ...(file.code.match(/`{3,}/g) || []).map((marks) => marks.length + 1)));
-    return `${fullName(file)}\n${fence}${file.lang}\n${file.code}\n${fence}`;
-  }).join('\n\n');
+  const projectText = (files) => files.map((file) => `${fullName(file)}\n${fenced(file.lang, file.code)}`).join('\n\n');
 
   // How the list names a project: by its page, by a heading in its scripts, or by its main file
   function projectTitle({ files, pages, start }) {
@@ -2921,6 +2927,471 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     return null;
   }
 
+  /* -------------------------------------------------- links: a whole program in an address */
+
+  // The page that opens them. It's app/ in the repository of this script.
+  const PLAYER = 'https://keepromancing.github.io/venice-sandbox/app/';
+  const MAX_SHARED = 200000; // letters of code
+
+  // What goes into a link: an answer with all files of a program and their names. Read again, that
+  // gives the same program. What was added to a file later goes into that file.
+  function answerWith(item) {
+    const files = [];
+    for (const file of item.files || [{ lang: item.lang, code: item.code }]) {
+      const whole = file.note && files.find((one) => one.role === file.role && isSameFile(one.name, file.name));
+      if (whole) whole.code += `\n\n${file.code}`;
+      else files.push({ ...file });
+    }
+    return files.map(({ name, lang, code }) => fenced(name ? `${lang}:${name}` : lang, code)).join('\n\n');
+  }
+
+  // Some chat apps cut long links off, so pack() needs only about 60% of the letters that the
+  // compression in browsers would. It goes bit by bit. Seven guesses at the next bit, each from a
+  // different look at what came before, count as much as they were right so far. The surer they are,
+  // the less space the bit takes. They learn from TYPICAL_CODE first, so what every program has
+  // takes next to nothing.
+  //
+  // NEVER CHANGE ANY OF THIS, down to TYPICAL_CODE. Links that people have sent would stop working.
+  // Something better needs another mark at the end of its links. And it only uses arithmetic that
+  // gives the same result in every browser, which Math.exp() and Math.log() don't.
+  function makeGuesser() {
+    const GUESSES = 7;
+    const SLOTS = 1 << 18;
+
+    // Chances as scores: 0 stands for a half, 12 for almost 1 and -12 for almost 0.
+    const power = (x) => { // of e
+      let sum = 1;
+      for (let i = 24; i; i -= 1) sum = 1 + sum * x / 32 / i;
+      for (let i = 0; i < 5; i += 1) sum *= sum;
+      return sum;
+    };
+    const curve = Float64Array.from({ length: 6145 }, (_, i) => 1 / (1 + power(12 - i / 256)));
+    const chanceOf = (score) => curve[Math.round((Math.max(-12, Math.min(12, score)) + 12) * 256)];
+    const scores = new Float64Array(4096);
+    for (let i = 0, at = 0; i < scores.length; i += 1) {
+      while (curve[at] < (i + 0.5) / 4096) at += 1;
+      scores[i] = at / 256 - 12;
+    }
+
+    // What each guess has learned: the chance of a 1 for everything it has seen, and how often it has
+    const chances = Array.from({ length: GUESSES }, () => new Float32Array(SLOTS).fill(0.5));
+    const times = Array.from({ length: GUESSES }, () => new Uint8Array(SLOTS));
+    const slots = new Int32Array(GUESSES);
+    const guesses = new Float64Array(GUESSES);
+    // How much each guess counts, once by the bits before and once by the letter before
+    const weights = [0, 1].map(() => new Float64Array(GUESSES * 256).fill(0.3));
+    const totals = [0, 0];
+
+    const text = [];
+    const views = new Int32Array(GUESSES); // what the guesses look at, as numbers
+    const places = new Int32Array(1 << 16); // where four letters like the last ones were before
+    let bits = 1; // the bits of this letter so far, behind a 1
+    let word = 0;
+    let first = 0; // the first letter in this line
+    let from = 0; // a place that went on like this one,
+    let same = 0; // and for how many letters
+
+    const back = (steps) => text[text.length - steps] || 0;
+    const mix = (a, b) => Math.imul(a ^ b, 0x5bd1e995) + 0x1b873593 | 0;
+    const rowOf = (way) => (way ? back(1) : bits) * GUESSES;
+    const scoreAt = (i) => scores[Math.floor(chances[i][slots[i]] * 4096)];
+
+    return {
+      // The chance that the next bit is a 1, from 0 to 65536
+      guess() {
+        for (let i = 0; i < GUESSES - 1; i += 1) {
+          slots[i] = Math.imul(views[i] + Math.imul(bits, 0x9e3779b1) ^ views[i] >>> 15, 0x2545f491) >>> 14;
+          guesses[i] = times[i][slots[i]] ? scoreAt(i) : 0;
+        }
+        // The last one bets that the text goes on like it did before.
+        const last = GUESSES - 1;
+        const known = 31 - Math.clz32(bits);
+        const next = text[from] | 256;
+        if (next >> 8 - known !== bits) same = 0;
+        slots[last] = same ? Math.min(same, 63) * 2 + (next >> 7 - known & 1) : 0;
+        guesses[last] = !same ? 0 : times[last][slots[last]] ? scoreAt(last) : slots[last] % 2 ? 2 : -2;
+
+        weights.forEach((weight, way) => {
+          totals[way] = 0;
+          for (let i = 0, row = rowOf(way); i < GUESSES; i += 1) totals[way] += guesses[i] * weight[row + i];
+        });
+        return Math.max(24, Math.min(65512, Math.round(chanceOf((totals[0] + totals[1]) / 2) * 65536)));
+      },
+
+      learn(bit) {
+        weights.forEach((weight, way) => {
+          const step = (bit - chanceOf(totals[way])) * 0.02;
+          for (let i = 0, row = rowOf(way); i < GUESSES; i += 1) weight[row + i] += step * guesses[i];
+        });
+        for (let i = 0; i < GUESSES; i += 1) {
+          const slot = slots[i];
+          const count = times[i][slot];
+          chances[i][slot] = Math.max(0.0002, Math.min(0.9998, chances[i][slot] + (bit - chances[i][slot]) / (count + 1.2)));
+          if (count < 30) times[i][slot] = count + 1;
+        }
+        bits = bits * 2 + bit;
+        if (bits < 256) return;
+
+        const letter = bits - 256;
+        bits = 1;
+        same = same && text[from] === letter ? same + 1 : 0;
+        from += 1;
+        text.push(letter);
+        word = letter > 127 || /\w/.test(String.fromCharCode(letter)) ? mix(word, letter) : 0;
+        if (letter === 10) first = 0;
+        else if (!first && letter !== 32) first = letter;
+        for (let i = 1; i < 4; i += 1) views[i] = mix(views[i - 1], back(i) + i * 256);
+        views[4] = mix(word, 77);
+        views[5] = mix(first * 256 + letter, 99);
+        const key = mix(mix(letter * 256 + back(2), back(3)), back(4)) >>> 16;
+        if (!same && places[key]) {
+          from = places[key];
+          while (same < 40 && same < from && text[from - 1 - same] === back(same + 1)) same += 1;
+          if (same < 4) same = 0;
+        }
+        places[key] = text.length;
+      },
+    };
+  }
+
+  function trainedGuesser() {
+    const guesser = makeGuesser();
+    for (const byte of new TextEncoder().encode(TYPICAL_CODE)) {
+      for (let i = 7; i >= 0; i -= 1) {
+        guesser.guess();
+        guesser.learn(byte >> i & 1);
+      }
+    }
+    return guesser;
+  }
+
+  // Every bit narrows a range of numbers down, to a large part of it if it was likely. The result is
+  // a number in the last range. Leading digits that can't change any more are done.
+  const split = (low, high, chance) => low + Math.floor((high - low) * chance / 65536);
+  const checksum = (bytes) => bytes.reduce((sum, byte) => Math.imul(sum, 31) + byte & 65535, 7);
+
+  function pack(text) {
+    const bytes = Array.from(new TextEncoder().encode(text)).filter(Boolean);
+    const check = checksum(bytes);
+    const out = [check >> 8, check & 255];
+    const guesser = trainedGuesser();
+    let low = 0;
+    let high = 0xffffffff;
+    for (const byte of [...bytes, 0]) { // the 0 marks the end
+      for (let i = 7; i >= 0; i -= 1) {
+        const bit = byte >> i & 1;
+        const middle = split(low, high, guesser.guess());
+        if (bit) high = middle;
+        else low = middle + 1;
+        guesser.learn(bit);
+        for (; low >>> 24 === high >>> 24; low = low << 8 >>> 0, high = (high << 8 | 255) >>> 0) out.push(low >>> 24);
+      }
+    }
+    out.push((low >>> 24) + 1);
+    // Letters that every app leaves alone. The 1 is the mark of this way to pack. It also keeps
+    // the link from ending with a dash, which some apps leave out.
+    return `${btoa(out.map((byte) => String.fromCharCode(byte)).join('')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '')}1`;
+  }
+
+  // The text that was packed, or null if some of it is missing or changed
+  function unpack(packed) {
+    const [, letters] = /^([\w-]{4,})1$/.exec(packed) || [];
+    if (!letters || letters.length % 4 === 1) return null;
+    const bytes = Array.from(atob(letters.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0));
+    const guesser = trainedGuesser();
+    const out = [];
+    let at = 2;
+    let low = 0;
+    let high = 0xffffffff;
+    let value = 0;
+    const read = () => { value = (value << 8 | bytes[at]) >>> 0; at += 1; };
+    for (let i = 0; i < 4; i += 1) read();
+    for (;;) {
+      let byte = 1;
+      while (byte < 256) {
+        const middle = split(low, high, guesser.guess());
+        const bit = value <= middle ? 1 : 0;
+        if (bit) high = middle;
+        else low = middle + 1;
+        guesser.learn(bit);
+        byte = byte * 2 + bit;
+        for (; low >>> 24 === high >>> 24; low = low << 8 >>> 0, high = (high << 8 | 255) >>> 0) read();
+      }
+      if (byte === 256) break;
+      out.push(byte - 256);
+      if (at > bytes.length + 3 || out.length > MAX_SHARED * 4) return null;
+    }
+    return checksum(out) === bytes[0] * 256 + bytes[1] ? new TextDecoder().decode(new Uint8Array(out)) : null;
+  }
+
+  // Only here to learn from. See above: it can't change any more.
+  const TYPICAL_CODE = `\`\`\`html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Snake Game</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #333;
+    }
+
+    .container {
+      position: relative;
+      background: white;
+      border-radius: 12px;
+      padding: 20px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+      width: 100%;
+      max-width: 400px;
+      text-align: center;
+    }
+
+    button:hover {
+      transform: translateY(-2px);
+    }
+
+    @media (max-width: 600px) {
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 10px;
+        margin-bottom: 1rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Snake Game</h1>
+    <canvas id="gameCanvas" width="400" height="400"></canvas>
+    <div class="score">Score: <span id="score">0</span></div>
+    <input type="text" id="input" placeholder="Add a new task...">
+    <button id="startBtn" class="btn">Start Game</button>
+  </div>
+  <script src="script.js"></script>
+  <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    let score = 0;
+    let gameOver = false;
+
+    // Draw everything
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#4CAF50';
+      ctx.fillRect(x * size, y * size, size - 1, size - 1);
+      ctx.beginPath();
+      ctx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2);
+      ctx.fill();
+      requestAnimationFrame(draw);
+    }
+
+    for (let i = 0; i < snake.length; i++) {
+      if (snake[i].x === head.x && snake[i].y === head.y) {
+        return true;
+      } else {
+        speed += 0.5;
+      }
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft' && dx === 0) {
+        e.preventDefault();
+      }
+    });
+
+    document.querySelectorAll('.cell').forEach((cell, index) => {
+      cell.addEventListener('click', () => {
+        cell.classList.add('active');
+        cell.classList.remove('hidden');
+        cell.textContent = currentPlayer;
+      });
+    });
+
+    const saved = JSON.parse(localStorage.getItem('todos')) || [];
+    localStorage.setItem('todos', JSON.stringify(todos));
+    const item = document.createElement('div');
+    item.className = 'item';
+    item.innerHTML = \`<span>\${text}</span>\`;
+    list.appendChild(item);
+    setTimeout(() => {
+      clearInterval(timer);
+    }, 1000);
+  </script>
+</body>
+</html>
+\`\`\`
+
+\`\`\`tsx:src/App.tsx
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { Board } from "./components/Board";
+import "./App.css";
+
+type Player = "X" | "O";
+
+interface Props {
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+}
+
+const SIZE = 20;
+
+export default function App() {
+  const [items, setItems] = useState<Item[]>([]);
+  const [isRunning, setIsRunning] = useState(false);
+  const [count, setCount] = useState<number>(0);
+  const [error, setError] = useState<string | null>(null);
+  const timerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isRunning) return;
+    const id = setInterval(() => {
+      setCount((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [isRunning]);
+
+  const handleClick = useCallback((index: number) => {
+    setItems((prev) => prev.map((item) => (item.id === id ? { ...item, done: !item.done } : item)));
+    setItems(items.filter((item) => item.id !== id));
+  }, []);
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!input.trim()) return;
+    setItems([...items, { id: Date.now(), text: input, done: false }]);
+    setInput("");
+  }
+
+  const remaining = useMemo(() => items.filter((item) => !item.done).length, [items]);
+  const random = Math.floor(Math.random() * items.length);
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-gray-100 p-4">
+      <h1 className="text-2xl font-bold mb-4">Todo List</h1>
+      <form onSubmit={handleSubmit}>
+        <input
+          type="text"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder="What needs to be done?"
+          className="flex-1 px-4 py-2 border border-gray-300 rounded-lg"
+        />
+      </form>
+      {items.length === 0 ? (
+        <p>No items yet.</p>
+      ) : (
+        <ul>
+          {items.map((item, index) => (
+            <li key={item.id} onClick={() => handleClick(index)}>
+              {item.text}
+            </li>
+          ))}
+        </ul>
+      )}
+      <button
+        type="button"
+        onClick={() => setCount(count + 1)}
+        disabled={!canUndo}
+        aria-label={\`Cell \${index + 1}\`}
+        style={styles.button}
+      >
+        Reset
+      </button>
+    </div>
+  );
+}
+
+const styles: Record<string, React.CSSProperties> = {
+  button: {
+    padding: "8px 16px",
+    fontSize: 16,
+    fontWeight: "bold",
+    border: "1px solid #ccc",
+    borderRadius: 8,
+    backgroundColor: "#fff",
+    cursor: "pointer",
+    transition: "background 0.2s ease",
+  },
+};
+\`\`\`
+
+\`\`\`css:src/App.css
+.button {
+  display: inline-block;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  height: 100px;
+  margin: 0 auto;
+  border: none;
+  border-radius: 8px;
+  background-color: #f0f0f0;
+  color: #fff;
+  font-size: 1.2rem;
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+  overflow: hidden;
+  opacity: 0.5;
+  z-index: 1;
+  transition: all 0.3s ease;
+  animation: fadeIn 0.5s ease-in-out;
+}
+
+.button:disabled {
+  cursor: not-allowed;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+\`\`\`
+
+\`\`\`js:src/index.js
+import { useState, useEffect } from 'react';
+import { createRoot } from 'react-dom/client';
+import App from './App';
+
+createRoot(document.getElementById('root')).render(<App />);
+
+export function getWinner(board) {
+  try {
+    const response = await fetch(url);
+    const data = await response.json();
+    console.log('Result:', data);
+  } catch (error) {
+    console.error(error);
+  }
+  switch (level) {
+    case 'easy':
+      return { winner: null, line };
+    default:
+      return null;
+  }
+}
+\`\`\`
+
+`;
+
   /* -------------------------------------------------- UI (Shadow DOM) */
 
   const host = document.createElement('div');
@@ -2980,9 +3451,14 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
   #btn-error { background: #3a1a20; border-color: #7f3640; color: #ffc2c2; }
   #btn-error:hover { background: #55242c; color: #fff; }
   #btn-close { margin-left: auto; }
+  #btn-full svg { display: none; vertical-align: -2px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+  /* On a phone, everything has to fit into two rows. */
   @media (max-width: 768px) {
     .bar { column-gap: 4px; }
-    .btn { padding: 4px 7px; }
+    .btn { padding: 4px 6px; }
+    #btn-full { padding: 4px 9px; }
+    #btn-full svg { display: inline; }
+    #btn-full span { display: none; }
   }
   .notice {
     padding: 7px 10px; background: #2b2110; border-bottom: 1px solid #574218;
@@ -3022,9 +3498,10 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
       <button class="tab" id="tab-code">Code</button>
     </div>
     <button class="btn" id="btn-reload" title="Reload / restart preview">⟳</button>
+    <button class="btn" id="btn-share" title="Put the program into a link">Share</button>
     <button class="btn" id="btn-copy" title="Copy raw source">Copy</button>
     <button class="btn" id="btn-save" title="Download file">Save .html</button>
-    <button class="btn" id="btn-full">Full screen</button>
+    <button class="btn" id="btn-full"><svg viewBox="0 0 16 16" width="12" height="12"><path/></svg><span></span></button>
     <button class="btn" id="btn-error" title="Copy the error and the lines around it, to paste back to Venice" hidden>Copy error</button>
     <button class="btn" id="btn-close" title="Close">✕</button>
   </div>
@@ -3043,6 +3520,7 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
   const elTabPreview = shadow.getElementById('tab-preview');
   const elTabCode = shadow.getElementById('tab-code');
   const elReload = shadow.getElementById('btn-reload');
+  const elShare = shadow.getElementById('btn-share');
   const elCopy = shadow.getElementById('btn-copy');
   const elSave = shadow.getElementById('btn-save');
   const elFull = shadow.getElementById('btn-full');
@@ -3353,6 +3831,7 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
 
     elEmpty.hidden = true;
     const canPreview = Boolean(item.kind);
+    elShare.hidden = !canPreview;
     elSave.textContent = canPreview ? 'Save .html' : `Save .${EXT_MAP[item.lang] || 'txt'}`;
     elTabPreview.classList.toggle('active', view === 'preview');
     elTabCode.classList.toggle('active', view === 'code');
@@ -3405,12 +3884,17 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
   function setFull(full) {
     elPanel.classList.toggle('full', full);
     elLauncher.classList.toggle('panel-full', full);
-    elFull.textContent = full ? 'Exit full screen' : 'Full screen';
+    const name = full ? 'Exit full screen' : 'Full screen';
+    elFull.title = name;
+    elFull.querySelector('span').textContent = name;
+    elFull.querySelector('path').setAttribute('d', full ? 'M6 1v5H1M15 6h-5V1M10 15v-5h5M1 10h5v5' : 'M1 6V1h5M10 1h5v5M15 10v5h-5M6 15H1v-5'); // four corners
     try { localStorage.setItem(FULL_KEY, full ? '1' : ''); } catch { /* it just won't be remembered */ }
   }
 
   elFull.addEventListener('click', () => setFull(!elPanel.classList.contains('full')));
-  try { if (localStorage.getItem(FULL_KEY)) setFull(true); } catch { /* start in the normal size */ }
+  let startsFull = false;
+  try { startsFull = Boolean(localStorage.getItem(FULL_KEY)); } catch { /* start in the normal size */ }
+  setFull(startsFull);
 
   // On a phone the button would sit on Venice's message box, so keep it just above. The
   // stylesheet has a fallback for when the box can't be found.
@@ -3459,15 +3943,35 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     renderActive(true);
   });
 
-  async function copy(text, button, label) {
+  async function copy(text, button, label, done = 'Copied') {
     try {
       await navigator.clipboard.writeText(text);
-      button.textContent = 'Copied';
+      button.textContent = done;
       setTimeout(() => { button.textContent = label; }, 1200);
     } catch {
       showNotice('Clipboard access was blocked by the browser.');
     }
   }
+
+  // The program is behind the # of the link, the part of an address that browsers keep to themselves.
+  elShare.addEventListener('click', async () => {
+    const item = itemFor(activeId);
+    if (!item) return;
+    if (item.code.length > MAX_SHARED) {
+      showNotice('This program is too big for a link. Use "Save .html" and send the file.');
+      return;
+    }
+    const url = `${PLAYER}#${pack(answerWith(item))}`;
+    if (navigator.share && window.matchMedia('(pointer: coarse)').matches) { // the menu that phones have for this
+      try {
+        await navigator.share({ title: item.title, url });
+        return;
+      } catch (error) {
+        if (error.name === 'AbortError') return; // closed without a choice
+      }
+    }
+    copy(url, elShare, 'Share', 'Link copied');
+  });
 
   elCopy.addEventListener('click', () => {
     if (itemFor(activeId)) copy(itemFor(activeId).code, elCopy, 'Copy');
@@ -3492,6 +3996,8 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   });
+
+  host.unpack = unpack; // for the page in app/
 
   function mount() {
     document.body.appendChild(host);
