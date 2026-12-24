@@ -1,6 +1,10 @@
 # Working on this repo
 
-`venice-sandbox.user.js` is the whole product: one file, no build step, no dependencies. Everything else here tests it.
+`venice-sandbox.user.js` is the product: one file, no build step, no dependencies.
+
+`app/` is a page that runs that same file on answers that are pasted in, for apps where userscripts can't run. GitHub Pages serves it from `main`, so a merge is live there after a few minutes. It has no previews of its own. It only puts answers on the page with the marks that the script looks for (`PAGE`), so keep those two in step. `.nojekyll` has to stay: without it, GitHub tries to build the sample chats and fails.
+
+Everything else here tests these two.
 
 ## Tests run on GitHub, not by hand
 

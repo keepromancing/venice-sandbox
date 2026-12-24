@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Venice Live Code Sandbox
 // @namespace    local.venice.sandbox
-// @version      1.5.0
+// @version      1.5.1
 // @description  Sandboxed live preview drawer (including interactive Node CLI terminal) for code blocks on venice.ai
 // @match        https://venice.ai/*
 // @match        https://*.venice.ai/*
@@ -419,6 +419,9 @@
     return Math.max(compare(x, y), compare(x.replace(/\/index$/, ''), y.replace(/\/index$/, '')));
   }
 
+  // Whether two names mean the same file. One of them can have more folders in front.
+  const isSameFile = (a, b) => pathMatch(a, b) >= Math.min(...[a, b].map((name) => shortPath(name).split('/').length));
+
   // A file name in a comment on the first line: // src/App.jsx, /* style.css */, <!-- index.html -->
   function nameInCode(code) {
     const comment = /^\s*(?:<!doctype[^>]*>\s*|(['"])use \w+\1;?\s*)?(?:\/\/|\/\*|<!--|\{\/\*)[^\w@([]*(?:(?:file(?:name)?|path)\b[^\w@([]*)?/i.exec(code);
@@ -518,7 +521,10 @@
     const tags = new Set(selectors.join(' ').replace(/@[^{]*|[.#:[][\w-]+/g, ' ').match(/[a-z][a-z\d]*/g));
     const isGlobal = selectors.some((selector) => /^(?:\*|html\b|body\b|:root\b)/.test(selector)) || /@(?:tailwind|import|theme)\b/.test(css);
     const needs = Array.from(css.matchAll(CSS_IMPORT), (found) => found[1]).filter(localPath).map((path) => ({ path, names: [], local: true }));
-    return { marks: new Set(selectors), names, tags, isGlobal, needs };
+    // Which property is set where, whatever its value is: ".card color"
+    const sets = new Set(Array.from(css.matchAll(/([^{};]+)\{([^{}]*)\}/g)).flatMap(([, selector, body]) =>
+      Array.from(body.matchAll(/(?:^|;)\s*([\w-]+)\s*:/g), (found) => `${selector.replace(/\s+/g, ' ').trim()} ${found[1]}`)));
+    return { marks: new Set(selectors), names, tags, isGlobal, needs, sets };
   }
 
   // Imports, exports and top-level names of a script, and the elements it looks for in the page
@@ -652,26 +658,40 @@
     return file;
   }
 
-  // Whether a stylesheet is about what a page or its scripts contain. "words" are all words in
-  // those, which can also have the start of a class name: 'panel-' + theme
-  function suits(file, words) {
+  // What a stylesheet is about: the classes, ids and tags in it. "inUse" are those that a page or its
+  // scripts contain. "words" are all words in those, which can also have the start of a class name:
+  // 'panel-' + theme
+  function aboutOf(file, words) {
     const all = [...file.names, ...file.tags];
-    const isThere = (name) => words.has(name) || Array.from(name.matchAll(/[-_]+/g)).some(({ 0: dash, index }) => index && words.has(name.slice(0, index + dash.length)));
-    return file.isGlobal || !all.length || all.filter(isThere).length >= all.length * 0.3;
+    const isThere = (name) => /^(?:html|body)$/.test(name) || words.has(name) || Array.from(name.matchAll(/[-_]+/g)).some(({ 0: dash, index }) => index && words.has(name.slice(0, index + dash.length)));
+    return { all, inUse: all.filter(isThere) };
+  }
+  function suits(file, words) {
+    const { all, inUse } = aboutOf(file, words);
+    return file.isGlobal || inUse.length >= all.length * 0.3;
   }
 
-  // Whether a file only repeats lines of a longer one. One that imports something else doesn't.
+  // Whether a file only repeats lines of a longer one. One that imports something else doesn't. A
+  // rule for styles with a single new line is a change already.
   function isQuoteOf(file, whole) {
     const imports = ({ needs = [] }) => needs.filter((need) => need.local).map(({ path }) => path);
-    return file.code.length < whole.code.length * 0.7 && share(file.rows, whole.rows) >= 0.8 && imports(file).every((path) => imports(whole).includes(path));
+    return file.code.length < whole.code.length * 0.7 && share(file.rows, whole.rows) >= (file.role === 'style' ? 1 : 0.8) && imports(file).every((path) => imports(whole).includes(path));
+  }
+
+  // Whether a script is without the component, or without everything else, that others get from an
+  // older version of it. Then it's only a few lines to change there.
+  function lacksExports(file, old) {
+    if (file.role !== 'script' || old.role !== 'script') return false;
+    if (old.hasMain) return !file.hasMain && !(old.main && file.declared.has(old.main));
+    return old.hasExports && !file.hasExports && ![...old.gives].some((name) => file.declared.has(name));
   }
 
   // Whether a file is a new version of an older one, not just a piece of it or something else
   function replaces(file, old) {
     if (file.role !== old.role || file.hasGaps || (old.isFull && !file.isFull)) return false;
     const isNamed = Boolean(file.name && old.name);
-    if (isNamed && pathMatch(file.name, old.name) < Math.min(...[file.name, old.name].map((name) => shortPath(name).split('/').length))) return false;
-    if (isQuoteOf(file, old)) return false;
+    if (isNamed && !isSameFile(file.name, old.name)) return false;
+    if (isQuoteOf(file, old) || lacksExports(file, old)) return false;
     const kept = share(old.marks, file.marks);
     if (isNamed) return kept >= 0.35 || file.code.length >= old.code.length * 0.6;
     if (old.hasExports) {
@@ -701,6 +721,7 @@
 
   // Whether a later file changes something in an older one without being a complete version of it
   function changes(file, old) {
+    if (file.role !== old.role) return false; // App.css is no new App.jsx
     const isSame = file.name && old.name ? pathMatch(file.name, old.name) > 0 : share(file.declared || file.names || file.marks, old.words) >= 0.8;
     return isSame && !Array.from(file.rows).every((row) => old.code.includes(row));
   }
@@ -728,6 +749,23 @@
       // A few rules that change the looks of something from an earlier answer
       file.isExtra = file.isPart && file.role === 'style' && wholes.every((other) => other.answer !== file.answer && !isQuoteOf(file, other));
     });
+    // A few lines that change a script from an earlier answer. Without a name, they can be known by
+    // importing something without doing anything with it.
+    const known = new Map(); // the scripts so far, by the last part of their names
+    files.filter(({ role }) => role === 'script').forEach((file) => {
+      const last = file.name.split('/').pop().toLowerCase().replace(/\.\w+$/, '');
+      const [older] = file.name ? (known.get(last) || []).filter((other) => other.answer < file.answer && isSameFile(file.name, other.name)).slice(-1) : [];
+      file.isChange = older ? lacksExports(file, older) && (!file.canStart || !file.declared.size || share(file.declared, older.declared) > 0)
+        : file.answer > 0 && !file.name && !file.hasExports && !file.canStart && !file.acts && file.needs.some((need) => need.local);
+      if (file.name) known.set(last, [...(known.get(last) || []), file]);
+    });
+    // A new component that such lines put into an older one is a part of that, too. And so is a bit of
+    // HTML, if the scripts next to it also look for things that are in an older page.
+    const pieces = files.filter((file) => file.isChange);
+    const isPut = (file) => pieces.some((other) => other.answer === file.answer && other.words.has(file.main));
+    const isAdded = (file) => files.some((script) => script.role === 'script' && script.answer === file.answer && [...script.wanted].some((name) => !file.marks.has(name) &&
+      files.some((page) => page.role === 'page' && page.answer < file.answer && page.marks.has(name))));
+    files.forEach((file) => { file.isPart = file.isPart || file.isChange || Boolean(file.main && isPut(file)) || (file.role === 'page' && !file.isFull && isAdded(file)); });
     return files;
   }
 
@@ -787,8 +825,11 @@
       }
 
       // Then scripts that import others or come with styles, if nothing else in the set uses them. A
-      // new version of something further down in an older project isn't where a project starts.
-      const starts = own.filter((file) => file.role === 'script' && file.canStart && !file.isPart && isForPreview(file) && !around.isTaken(file))
+      // new version of something further down in an older project isn't where a project starts. And a
+      // script that looks for things in an older page needs that page.
+      const hasIt = (list, name) => list.some((file) => file.role === 'page' && file.marks.has(name));
+      const isForOlder = (file) => !file.isReact && [...file.wanted].some((name) => hasIt(around.before, name) && !hasIt(own, name));
+      const starts = own.filter((file) => file.role === 'script' && file.canStart && !file.isPart && isForPreview(file) && !around.isTaken(file) && !isForOlder(file))
         .map((file) => ({ file, base: baseOf(file) }))
         .filter(({ file, base }) => !base || (base.start !== undefined && replaces(file, fileAt(base, base.start))))
         .map(({ file, base }) => ({ project: assemble({ start: file }, base, around), base }));
@@ -798,9 +839,11 @@
       // Last, projects from earlier answers that get a new version of one of their files, or more styles.
       for (const base of latest.filter((project) => !made.includes(project))) {
         // Styles for what's in the project, unless the answer has a program of its own
-        const isMore = (file) => file.role === 'style' && (file.isExtra || !file.isPart) && base.files.some((old) => old.role === 'style') &&
-          !made.some((project) => project.files.every(({ at }) => at >= own[0].at)) &&
-          share(joined(file.names, file.tags), joined(...base.files.map(({ words }) => words))) >= 0.5;
+        const isMore = (file) => {
+          if (file.role !== 'style' || (file.isPart && !file.isExtra) || !base.files.some((old) => old.role === 'style')) return false;
+          const { all, inUse } = aboutOf(file, joined(...base.files.map(({ words }) => words)));
+          return inUse.length >= all.length * 0.5 && !made.some((project) => project.files.every(({ at }) => at >= own[0].at));
+        };
         const isNews = (file) => !around.isTaken(file) && (base.files.some((old) => replaces(file, old)) || isMore(file));
         if (!own.some(isNews)) continue;
         add(assemble(base.pages.length ? { pages: base.pages.map(({ at }) => fileAt(base, at)) } : { start: fileAt(base, base.start) }, base, around), base);
@@ -831,6 +874,11 @@
   // project as it was before, and then in all earlier answers.
   function assemble({ pages = [], start = null }, base, { own, beside, before, isTaken }) {
     const old = base ? base.files : [];
+    // Lines to change in a script that the project already has can't be put in. It stays as it was.
+    const isLeftOut = (file) => file.name && old.some((one) => one.at !== file.at && isSameFile(one.name, file.name) && lacksExports(file, one));
+    const news = [own, beside].map((list) => list.filter((file) => !isLeftOut(file)));
+    // All words in the scripts as they are now, to see what the styles are about
+    const scriptWords = joined(...[...own, ...old.filter((file) => !own.some((one) => replaces(one, file)))].filter(({ role }) => role === 'script').map(({ words }) => words));
     const used = new Map(); // the files so far, by their place in the chat
     const uses = {}; // for every path that was asked for, the files that came
     const links = {}; // for every file with imports, what those lead to
@@ -861,12 +909,21 @@
       if (!older.length || !news.length) return older.length ? older : fresh;
       const first = older.filter((file) => file.note !== 'added');
       if (first.length > 1) return older.map((old) => news.find((file) => replaces(file, old)) || old);
-      // How much of the page a file deals with
-      const reach = (file) => Array.from(file.names ? joined(file.names, file.tags) : file.marks).filter((name) => words.has(name)).length;
-      const whole = news.find((file) => replaces(file, first[0])) || news.find((file) => !file.hasGaps && reach(file) >= Math.max(1, reach(first[0]) * 0.6));
-      const isStyle = first[0].role === 'style';
-      if (whole) return [whole, ...news.filter((file) => file !== whole && isStyle)];
-      return isStyle ? [...older, ...news] : older;
+      const [was] = first;
+      if (was.role === 'style') {
+        // It's a new version if the old one was mostly about something else, or if it has rules for
+        // the same things and looks complete. In doubt, these are a few more rules.
+        const { all, inUse } = aboutOf(was, words);
+        const looksComplete = (file) => share(was.sets, file.sets) >= 0.5 || (file.marks.size > 2 && file.code.length >= was.code.length * 0.8);
+        const isWhole = (file) => !file.hasGaps && (!inUse.length ? replaces(file, was) || all.length > 0
+          : inUse.length < all.length * 0.5 || (share(new Set(inUse), joined(file.names, file.tags)) >= 0.8 && looksComplete(file)));
+        const whole = news.find(isWhole);
+        return whole ? [whole, ...news.filter((file) => file !== whole)] : [...older, ...news];
+      }
+      // How much of the page a script deals with
+      const reach = (file) => Array.from(file.marks).filter((name) => words.has(name)).length;
+      const whole = news.find((file) => replaces(file, was)) || news.find((file) => !file.hasGaps && reach(file) >= Math.max(1, reach(was) * 0.6));
+      return whole ? [whole] : older;
     }
 
     function place(path, list, name) {
@@ -904,7 +961,7 @@
       use(page, 'index.html');
       const places = page.refs.map(() => []); // for each link to a file, what goes there
       const loose = { style: [], script: [] }; // what the page forgot to link to
-      const words = joined(page.words, ...own.filter((file) => file.role === 'script').map((file) => file.words));
+      const words = joined(page.words, scriptWords);
       for (const role of ['style', 'script']) {
         const open = [];
         page.refs.forEach(({ role: wanted, path }, i) => {
@@ -974,7 +1031,7 @@
       // Whether another import already asks for this file by its name
       const isAsked = (file) => file.name && own.some((other) => (other.needs || []).some((one) => one.path !== need.path && pathMatch(one.path, file.name)));
 
-      for (const pool of [own, beside, old, before]) {
+      for (const pool of [...news, old, before]) {
         const named = byName(pool, need.path, role, by);
         // Styles from an older answer have to be about this, too.
         if (named && (role === 'script' ? isGood(named) && !named.hasGaps : role !== 'style' || pool !== before || suits(named, by.words))) return named;
@@ -994,17 +1051,28 @@
           if (free) return free;
         }
       }
-      return byName([...own, ...beside, ...old, ...(role === 'style' ? [] : before)], need.path, role, by) ||
-        [...own, ...beside].find((file) => file.role === role && role === 'script' && file.at !== by.at && !names.length && file.hasExports && !file.main && !isAsked(file) && says(file));
+      return byName([...news.flat(), ...old, ...(role === 'style' ? [] : before)], need.path, role, by) ||
+        news.flat().find((file) => file.role === role && role === 'script' && file.at !== by.at && !names.length && file.hasExports && !file.main && !isAsked(file) && says(file));
     }
 
-    function connect(file, need, target) {
+    // The stylesheets behind an import: the file it names, and the rules that later answers add to it
+    function findSheets(need, by) {
+      const older = byName(old.filter((file) => file.note !== 'added'), need.path, 'style', by);
+      if (!older) return [findFile(need, by)].filter(Boolean);
+      const isNew = (file) => file.role === 'style' && (!file.isPart || file.isExtra) && !used.has(file.at) &&
+        (file.name ? isSameFile(file.name, older.name) : replaces(file, older) || suits(file, scriptWords));
+      const added = old.filter((file) => file.note === 'added' && isSameFile(file.name, older.name));
+      return renew([older, ...added], news.map((list) => list.filter(isNew)).find((list) => list.length) || [], scriptWords);
+    }
+
+    function connect(file, need, target, added = []) {
       const path = shortPath(need.path);
       const ending = target.isReact && target.lang === 'js' ? 'jsx' : target.lang;
       use(target, target.role !== 'script' || ENDINGS.script.test(path) ? path : `${path}.${ending}`);
+      added.forEach((one) => use(one, path, 'added'));
       links[file.at][need.path] = target.at;
       if (target.role === 'script') follow(target);
-      if (target.role === 'style' && !styles.includes(target.at)) styles.push(target.at);
+      if (target.role === 'style' && !styles.includes(target.at)) styles.push(target.at, ...added.map(({ at }) => at));
     }
 
     function follow(file) {
@@ -1015,8 +1083,8 @@
         // Some setups allow "components/Board" without the "./".
         const isPath = need.local || (/^[^@].*\//.test(need.path) && byName(own, need.path, roleOfPath(need.path), file));
         if (!isPath || need.fetched) continue;
-        const target = findFile(need, file);
-        if (target) connect(file, need, target);
+        const [target, ...added] = roleOfPath(need.path) === 'style' ? findSheets(need, file) : [findFile(need, file)];
+        if (target) connect(file, need, target, added);
         else if (!need.typeOnly) open.push(need);
       }
       // One import without a file, and one file without an import: they belong together.
@@ -1038,16 +1106,22 @@
     if (start) {
       startWith(start);
       // An index.ts that only passes on what's in the project is a part of it, even if nothing asks for it.
-      const isIndex = (file) => file.role === 'script' && !file.isPart && !used.has(file.at) && file.hasExports && !file.declared.size && !file.acts &&
-        file.needs.length > 0 && file.needs.every((need) => need.local && used.has(findFile(need, file)?.at));
-      if (used.size > 1) own.filter(isIndex).forEach((file) => { use(file, `index.${file.lang}`); follow(file); });
+      const isIndex = (file) => file.role === 'script' && !file.isPart && file.hasExports && !file.declared.size && !file.acts && file.needs.length > 0;
+      if (used.size > 1) [...own, ...old].filter(isIndex).forEach((file) => {
+        const there = [...used.values()];
+        const targets = file.needs.map((need) => need.local && byName(there, need.path, 'script', file));
+        if (!targets.every(Boolean) || there.some(({ at, name }) => at === file.at || name === file.name)) return;
+        use(file, `index.${file.lang}`);
+        links[file.at] = Object.fromEntries(file.needs.map(({ path }, i) => [path, targets[i].at]));
+      });
       // Styles that nothing imports: the ones every project has, and if there are no others, all that suit it
       const isModule = (file) => /\.module\.\w+$/.test(file.name);
       const isBase = (file) => /(?:^|\/)(?:index|main|app|globals?|styles?|base|reset)\.\w+$/i.test(file.name);
       const words = joined(...Array.from(used.values(), (file) => file.words));
       const isEnough = /<style\b/.test(start.code) || styles.some((at) => !isModule(used.get(at)));
-      const extra = own.filter((file) => file.role === 'style' && !file.isPart && !used.has(file.at) && !isTaken(file) && !isModule(file) && (isBase(file) || (!isEnough && suits(file, words))));
       const older = own.includes(start) && /<style\b/.test(start.code) ? [] : olderFor('(style)');
+      const extra = own.filter((file) => file.role === 'style' && (!file.isPart || (file.isExtra && older.length > 0)) && !used.has(file.at) && !isTaken(file) && !isModule(file) &&
+        (isBase(file) || (!isEnough && suits(file, words))));
       styles.unshift(...place('(style)', renew(older, extra, words), 'style.css'));
     }
 
@@ -2563,6 +2637,9 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     return { text, classes };
   }
 
+  // Rules that a later answer added belong to the stylesheet that has the same name.
+  const sheetOf = (file, all) => (file.role === 'style' && file.note === 'added' && all.find((one) => one.role === 'style' && one.note !== 'added' && isSameFile(one.name, file.name))) || file;
+
   // Runs in the preview: hands scripts the data files of their project when they fetch them.
   function serveFiles(files) {
     const { fetch } = window;
@@ -2633,7 +2710,7 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
         react: isReact,
         links: Object.fromEntries(Object.entries(linksOf(at)).map(([path, to]) => [path, idOf(to)])),
         outside: needs.map(({ path }) => path).filter((path) => /^https:\/\//.test(path) || isKnown(path)),
-        ...(/\.module\.\w+$/.test(name) && { classes: scopeClasses(code, id).classes }),
+        ...(/\.module\.\w+$/.test(name) && { classes: scopeClasses(all.filter((one) => sheetOf(one, all) === file).map((one) => one.code).join('\n'), id).classes }),
       };
     });
   }
@@ -2684,7 +2761,7 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
 
     function cssOf(at, inside = []) {
       const file = fileAt(at);
-      const css = /\.module\.\w+$/.test(file.name) ? scopeClasses(file.code, idOf(at)).text : file.code;
+      const css = /\.module\.\w+$/.test(file.name) ? scopeClasses(file.code, idOf(sheetOf(file, all).at)).text : file.code;
       return css.replace(CSS_IMPORT, (rule, path) => {
         const other = (project.links[at] || {})[path];
         return other === undefined || inside.includes(other) ? rule : cssOf(other, [...inside, at]);
@@ -3161,15 +3238,20 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     return all.reduce((best, item) => (item.rank > best.rank || (item.rank === best.rank && item.at >= best.at) ? item : best)).id;
   }
 
-  // The newest program stays as it was when an answer only has a piece to change in it. Say so.
+  // A few lines for a page or a script can't be put in. Say so if the latest answer has some: with
+  // nothing else in it, the newest program is still the one before.
   function pieceNote(item) {
     if (activeId !== newestId()) return '';
     const parts = files.filter(({ at }) => (item.files ? item.files.some((file) => file.at === at) : String(at) === activeId));
     const last = Math.max(...parts.map(({ answer }) => answer));
     const old = parts.find((part) => files.some((file) => file.answer > last && !blocks[file.at].whole && changes(file, part)));
-    if (!old) return '';
-    const [what, all] = item.files ? [blocks[old.at].title, 'file'] : ['this program', 'code'];
-    return `The latest answer only changes a piece of ${what}, so this is still the version before it. Ask Venice for the complete ${all}.`;
+    if (old) {
+      const [what, all] = item.files ? [blocks[old.at].title, 'file'] : ['this program', 'code'];
+      return `The latest answer only changes a piece of ${what}, so this is still the version before it. Ask Venice for the complete ${all}.`;
+    }
+    const isLeftOut = (file, part) => file.answer === last && file.role === part.role && file.name && !parts.some(({ at }) => at === file.at) && isSameFile(file.name, part.name) && changes(file, part);
+    const half = (item.files || []).find((part) => part.answer < last && part.role !== 'style' && files.some((file) => isLeftOut(file, part)));
+    return half ? `The latest answer also changes a piece of ${fullName(half)}. That's not in here yet. Ask Venice for the complete file.` : '';
   }
 
   // 1, 2, 3, 7 becomes 1–3, 7

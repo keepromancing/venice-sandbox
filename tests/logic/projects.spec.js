@@ -47,6 +47,47 @@ test.describe('which code blocks belong together', () => {
   });
 });
 
+// What a follow-up does to a project when it only has pieces of some files. The numbers are those of
+// the blocks that the newest version is made of. A + stands for rules added to a stylesheet.
+test.describe('a later answer with pieces of files', () => {
+  const newest = (answers) => find(blocksOf(answers)).pop().files.map(({ at, note }) => `${at + 1}${note === 'added' ? '+' : ''}`).join(' ');
+  const [react] = chat('react-vite').answers; // 2 main.jsx, 3 App.jsx, 4 Board.jsx, 5 Square.jsx, 6 winner.js, 7 App.css, 8 a command
+  const [page] = chat('three-files').answers; // 1 a list, 2 index.html, 3 style.css, 4 script.js
+  const codeOf = (answer, name) => blocksOf([answer]).find(({ above }) => (above[0] || '').includes(name)).code;
+  const app = codeOf(react, 'App.jsx').replace('<Board', '<p className="hint">Three in a row wins.</p>\n      <Board');
+  const script = `${codeOf(page, 'script.js')}\n\ndocument.getElementById('clearBtn').onclick = () => taskList.replaceChildren();`;
+  const button = '<button id="clearBtn">Clear all</button>';
+
+  for (const [name, before, after, ...parts] of [
+    ['a changed rule', react, '2 3 4 5 6 7 9+', ['src/App.css', '.square {\n  width: 60px;\n  height: 60px;\n  font-size: 24px;\n  color: red;\n}']],
+    ['a file and a new rule', react, '2 4 5 6 7 9 10+', ['src/App.jsx', app], ['src/App.css', '.hint {\n  color: gray;\n}']],
+    ['all styles again', react, '2 3 4 5 6 9', ['src/App.css', `${codeOf(react, 'App.css').replace('60px', '80px')}\n\n.hint {\n  color: gray;\n}`]],
+    ['a file and a line of another', react, '2 4 5 6 7 9', ['src/App.jsx', app], ['src/components/Board.jsx', '<div className="board wide">']],
+    ['a file and a function of another', react, '2 4 5 6 7 9', ['src/App.jsx', app], ['src/utils/winner.js', 'function isFull(squares) {\n  return squares.every(Boolean);\n}']],
+    ['a new file, and lines that use it', react, '2 3 4 5 6 7', ['src/Score.jsx', 'export default function Score({ wins }) {\n  return <p>{wins.X} : {wins.O}</p>;\n}'], ['src/App.jsx', "import Score from './Score';\n\n<Score wins={wins} />"]],
+    ['colors for the whole page', page, '2 3 4 5+', ['style.css', ':root {\n  --accent: tomato;\n}']],
+    ['a bit of HTML, a script and a rule', page, '2 3 6 7+', ['index.html', button], ['script.js', script], ['style.css', '#clearBtn {\n  color: red;\n}']],
+    ['a bit of HTML and lines of a script', page, '2 3 4', ['your HTML', button, 'html'], ['the script', "document.getElementById('clearBtn').onclick = () => {\n  document.getElementById('taskList').replaceChildren();\n};", 'js']],
+  ]) {
+    test(name, () => {
+      const answer = parts.map(([file, text, label = file.split('.').pop()]) => `Change this in ${file}:\n\`\`\`${label}\n${text}\n\`\`\``).join('\n');
+      expect(newest([before, answer])).toBe(after);
+      expect(newest([before, answer, 'Glad it works!'])).toBe(after);
+    });
+  }
+
+  test('added rules stay in the versions after that', () => {
+    const rule = 'Change this in src/App.css:\n```css\n.square {\n  color: red;\n}\n```';
+    expect(newest([react, rule, `**src/App.jsx**\n\`\`\`jsx\n${app}\n\`\`\``])).toBe('2 4 5 6 7 9+ 10');
+    expect(newest([react, rule, rule.replace('red', 'blue')])).toBe('2 3 4 5 6 7 9+ 10+');
+  });
+
+  test('another look replaces the old one', () => {
+    const renamed = (name) => `**${name}**\n\`\`\`${name.split('.').pop()}\n${codeOf(react, name.split('/').pop()).replace(/\b(board|square|game|status)\b(?=["\s{])/g, 'neon-$1')}\n\`\`\``;
+    expect(newest([react, ['src/App.jsx', 'src/components/Board.jsx', 'src/components/Square.jsx', 'src/App.css'].map(renamed).join('\n\n')])).toBe('2 6 9 10 11 12');
+  });
+});
+
 test('a file name can be in many places', () => {
   const component = "import Square from './Square';\nexport default function Board() { return <Square />; }";
   for (const [name, label, code, ...above] of [

@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Code Sandbox</title>
+<meta name="description" content="Paste an answer from an AI chat, and the code in it runs.">
+<meta name="theme-color" content="#0f1216">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; display: flex; flex-direction: column; height: 100dvh;
+    background: #0f1216; color: #e9ecf4; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 20px 16px 72px; }
+  main > * { max-width: 680px; margin-inline: auto; }
+  h1 { margin: 12px auto 16px; font-size: 26px; line-height: 1.2; }
+  #start ol { padding-left: 22px; }
+  #start li { margin: 8px 0; }
+  #start p { color: #aab2c5; font-size: 14px; }
+  article { margin-bottom: 16px; border: 1px solid #2a3040; border-radius: 12px; background: #14171f; overflow: hidden; }
+  article header { display: flex; align-items: center; justify-content: space-between; padding: 8px 8px 8px 14px; background: #1d212e; font-weight: 600; font-size: 14px; }
+  .prose { padding: 4px 14px 10px; font-size: 14px; }
+  .prose p { margin: 8px 0; overflow-wrap: anywhere; }
+  .codeblock { margin: 10px 0; border: 1px solid #2a3040; border-radius: 8px; overflow: hidden; background: #0a0c11; }
+  .code-block-header { padding: 3px 10px; color: #aab2c5; font-size: 12px; }
+  .codeblock pre { margin: 0; padding: 4px 10px 10px; max-height: 140px; overflow: auto; font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+  /* No higher than the message box in Venice, because the preview leaves that much room */
+  footer { flex: 0 0 auto; padding: 12px 12px 16px; border-top: 1px solid #222736; background: #14171f; }
+  footer > * { max-width: 680px; margin-inline: auto; }
+  #says { margin-bottom: 8px; color: #ffd68a; font-size: 14px; }
+  #says:empty { display: none; }
+  textarea {
+    display: block; width: 100%; height: 42px; margin-bottom: 8px; padding: 8px 12px; resize: none; overflow: hidden;
+    border: 1px solid #313849; border-radius: 10px; background: #0f1216; color: inherit; font: inherit;
+  }
+  .row { display: flex; gap: 8px; }
+  button {
+    min-height: 44px; padding: 8px 14px; border: 1px solid #313849; border-radius: 10px;
+    background: #1d212e; color: #e9ecf4; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer;
+  }
+  #paste { flex: 1 1 auto; border: 0; background: linear-gradient(180deg, #7a59f0, #6b4ce6); color: #fff; }
+  article button { min-height: 36px; padding: 4px 10px; font-size: 13px; }
+  :focus-visible { outline: 2px solid #b8a6ff; outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+  <section id="start">
+    <h1>See AI code run</h1>
+    <ol>
+      <li>In your AI app, copy an answer that has code in it.</li>
+      <li>Come back here and tap <strong>Paste answer</strong>.</li>
+      <li>Did a later answer change something? Paste that one, too. Files that didn't change stay as they were.</li>
+    </ol>
+    <p>What you paste stays on this device. It isn't uploaded. The code that runs can reach the internet, like on any web page.</p>
+  </section>
+  <div id="answers"></div>
+</main>
+<footer>
+  <div id="says" role="status"></div>
+  <textarea id="box" aria-label="Paste an answer here" placeholder="Or hold here and choose Paste" autocomplete="off" spellcheck="false"></textarea>
+  <div class="row">
+    <button id="paste">Paste answer</button>
+    <button id="clear" hidden>Start over</button>
+  </div>
+</footer>
+<!-- The same script that runs on Venice. It finds the code on this page and shows the panel. -->
+<script src="../venice-sandbox.user.js"></script>
+<script>
+(() => {
+  'use strict';
+
+  const KEY = 'pasted-answers';
+  const get = (id) => document.getElementById(id);
+  const panel = (id) => get('venice-sandbox-host').shadowRoot.getElementById(id);
+  let answers = [];
+  try { answers = JSON.parse(localStorage.getItem(KEY)) || []; } catch { /* start with nothing */ }
+
+  const say = (text) => { get('says').textContent = text; };
+
+  // An answer as the copy button of an AI app gives it: text, and code between lines of ``` or ~~~.
+  // Code that was copied on its own has no such lines.
+  function partsOf(answer) {
+    const parts = [];
+    let open = null;
+    const close = () => {
+      const [, lang = '', rest = ''] = /^([\w+#.-]*)(.*)$/.exec(open.info) || [];
+      const path = /^[:=](\S+)|\b(?:title|file(?:name)?)\s*=\s*["']?([^"'\s}]+)/.exec(rest);
+      parts.push({ label: path ? `${lang}:${path[1] || path[2]}` : lang, code: open.lines.join('\n') });
+      open = null;
+    };
+    for (const line of answer.split('\n')) {
+      const [, indent, mark, info] = /^([ \t]*)(`{3,}|~{3,})[ \t]*([^`]*)$/.exec(line) || [];
+      if (open && mark && mark[0] === open.mark[0] && mark.length >= open.mark.length && !info.trim()) close();
+      else if (open) open.lines.push(line.startsWith(open.indent) ? line.slice(open.indent.length) : line.trimStart());
+      else if (mark) open = { indent, mark, info: info.trim(), lines: [] };
+      else if (line.trim()) parts.push({ text: line.trim() });
+    }
+    if (open) close(); // copied before it was finished
+    if (parts.some(({ code }) => code)) return parts;
+    const lines = answer.split('\n').filter((line) => line.trim());
+    const isCode = (line) => /[;{}>),\]]\s*$|^\s*(?:<\/?\w|import\b|export\b|const\b|let\b|var\b|function\b|class\b|def\b|[.#@]\w)/.test(line);
+    return lines.filter(isCode).length > lines.length * 0.4 ? [{ label: '', code: answer }] : [];
+  }
+
+  // Puts an answer on the page with the names that Venice's own page has, because the script looks
+  // for those. Everything goes in as text, never as HTML.
+  function add(tag, className, parent, text) {
+    const element = document.createElement(tag);
+    element.className = className;
+    if (text !== undefined) element.textContent = text;
+    parent.append(element);
+    return element;
+  }
+
+  function draw() {
+    const list = get('answers');
+    list.replaceChildren();
+    answers.forEach((answer, i) => {
+      const box = add('article', 'assistant', list);
+      const header = add('header', '', box, `Answer ${i + 1}`);
+      add('button', '', header, 'Remove').addEventListener('click', () => {
+        answers.splice(i, 1);
+        keep();
+        draw();
+      });
+      const prose = add('div', 'prose', box);
+      for (const { text, label, code } of partsOf(answer)) {
+        if (text) add('p', '', prose, text.replace(/^(?:[#>]+\s+|[-*]\s+(?=\S))/, '').replace(/\*\*|`/g, ''));
+        else {
+          const block = add('div', 'codeblock', prose);
+          add('span', '', add('div', 'code-block-header', block), label || 'text');
+          add('code', '', add('pre', '', block), code);
+        }
+      }
+    });
+    get('start').hidden = answers.length > 0;
+    get('clear').hidden = !answers.length;
+    panel('launcher').hidden = !answers.length;
+  }
+
+  function keep() {
+    try { localStorage.setItem(KEY, JSON.stringify(answers)); } catch { say("There's no room to keep this. It's gone once you close the page."); }
+  }
+
+  // Opening the panel shows the newest program.
+  function run() {
+    if (!panel('panel').hidden) panel('btn-close').click();
+    panel('launcher').click();
+  }
+
+  function take(text) {
+    const answer = String(text || '').replace(/\r\n?/g, '\n').trim();
+    get('box').value = '';
+    if (!answer) return say('Nothing is copied yet.');
+    if (!partsOf(answer).length) return say("There's no code in that. Copy the whole answer.");
+    say('');
+    if (answer !== answers[answers.length - 1]) {
+      answers.push(answer);
+      keep();
+      draw();
+    }
+    get('box').blur();
+    run();
+  }
+
+  get('paste').addEventListener('click', async () => {
+    try {
+      take(await navigator.clipboard.readText());
+    } catch {
+      say('Your browser wants you to do it: hold the box and choose Paste.');
+      get('box').focus();
+    }
+  });
+
+  get('box').addEventListener('paste', (event) => {
+    event.preventDefault();
+    take(event.clipboardData.getData('text/plain'));
+  });
+  // Some keyboards put the copied text in as if it was typed.
+  let typed = 0;
+  get('box').addEventListener('input', () => {
+    clearTimeout(typed);
+    typed = setTimeout(() => { if (get('box').value.length > 20) take(get('box').value); }, 400);
+  });
+
+  let sure = 0;
+  get('clear').addEventListener('click', () => {
+    clearTimeout(sure);
+    if (get('clear').textContent === 'Start over') {
+      get('clear').textContent = 'Tap again';
+      sure = setTimeout(() => { get('clear').textContent = 'Start over'; }, 3000);
+      return;
+    }
+    get('clear').textContent = 'Start over';
+    answers = [];
+    keep();
+    draw();
+    say('');
+    if (!panel('panel').hidden) panel('btn-close').click();
+  });
+
+  draw();
+
+  // sw.js keeps the page working without a connection, and hands over what other apps share.
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { /* it works without */ });
+  if (new URLSearchParams(location.search).has('shared')) {
+    history.replaceState(null, '', './');
+    caches.open('shared').then(async (cache) => {
+      const shared = await cache.match('text');
+      await cache.delete('text');
+      if (shared) take(await shared.text());
+    }).catch(() => say("That didn't arrive. Copy the answer and paste it here instead."));
+  }
+})();
+</script>
+</body>
+</html>

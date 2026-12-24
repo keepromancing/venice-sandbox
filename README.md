@@ -21,11 +21,23 @@ Tap the update icon next to the script in Violentmonkey, or open the link again.
 
 Open one of these links and install it over the current one. It stays on that version until you open the main link again.
 
+- [1.5.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/d91de1e575d7645d86269673b098c411d2e57234/venice-sandbox.user.js)
 - [1.4.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/6261ef239f10719a5febd326b927e2165f1ae37e/venice-sandbox.user.js)
 - [1.3.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/a78f82398cb2690f6f81c30c409345bb2f2b5da2/venice-sandbox.user.js)
 - [1.2.2](https://raw.githubusercontent.com/keepromancing/venice-sandbox/7d63b7893dacc9af9158f30368081eda9f88c392/venice-sandbox.user.js)
 - [1.2.1](https://raw.githubusercontent.com/keepromancing/venice-sandbox/fe5f82740ea4a8b37de7238266e2da8f6d4e8612/venice-sandbox.user.js)
 - [1.2.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/e4df2c00222c59048f8acf4baddca6b82bf0640c/venice-sandbox.user.js)
+
+## For the Venice app and other AI apps
+
+Scripts like this only run in a browser. For apps, there's a page that runs the same previews: https://keepromancing.github.io/venice-sandbox/app/
+
+1. Copy an answer in the app.
+2. Open the page and tap **Paste answer**.
+
+Paste later answers the same way. If one only has the files that changed, the others stay as they were.
+
+To get the page on your home screen, open it in Chrome and choose **Add to Home screen**, then **Install**. Then it's in Android's share menu, too. What you paste stays on your device.
 
 ## What it can preview
 
@@ -43,7 +55,7 @@ When an answer has several files, the list shows them as one project, like **2â€
 
 - File names help, but it works without them. The script looks at what each file asks for and what the others offer.
 - If a later answer only sends the file it changed, that gives a new version of the project with the other files as they were.
-- If an answer only sends a few lines to replace, the preview can't put them in. It tells you, and you can ask Venice for the complete file.
+- If an answer only sends a few CSS rules, they are added to the stylesheet. A few lines for a page or a script can't be put in. The preview tells you, and you can ask Venice for the complete file.
 - Models that think first often write drafts while they do. Those are at the end of the list, under **Drafts from the thinking**, and never get into a project.
 - **Code** shows all files, and **Copy** copies them with their names.
 - **Save .html** makes one file that works on its own.
