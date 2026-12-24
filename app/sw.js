@@ -13,17 +13,20 @@ self.addEventListener('fetch', (event) => {
   else if (request.method === 'GET' && origin === location.origin) event.respondWith(load(event, request));
 });
 
-// The newest version if there's a connection, otherwise the last one
+// The newest version if there's a connection, otherwise the last one. GitHub allows browsers to keep
+// files for ten minutes, but this always asks for a new one.
 async function load(event, request) {
+  const cache = await caches.open('page');
   try {
-    const response = await fetch(request);
+    const response = await fetch(request.url, { cache: 'no-cache' });
     if (response.ok) {
       const copy = response.clone();
-      event.waitUntil(caches.open('page').then((cache) => cache.put(request, copy)));
+      // Only one of each file, whatever is behind the ? in its address
+      event.waitUntil(cache.delete(request, { ignoreSearch: true }).then(() => cache.put(request, copy)));
     }
     return response;
   } catch (error) {
-    const kept = await caches.match(request, { ignoreSearch: true });
+    const kept = await cache.match(request, { ignoreSearch: true });
     if (kept) return kept;
     throw error;
   }

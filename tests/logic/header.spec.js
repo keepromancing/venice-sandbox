@@ -1,4 +1,6 @@
 const { execFileSync } = require('child_process');
+const fs = require('fs');
+const path = require('path');
 const { test, expect, USERSCRIPT, ROOT } = require('../support/venice');
 const { inPreview } = require('../support/script');
 const { devDependencies } = require('../../package.json');
@@ -24,6 +26,11 @@ test('a changed script has a higher version than main', () => {
   const [now, before] = [versionOf(USERSCRIPT), versionOf(released)];
   const first = now.findIndex((part, i) => part !== before[i]);
   expect(first >= 0 && now[first] > before[first], `@version has to go up from ${before.join('.')}, or Violentmonkey won't install the change`).toBe(true);
+});
+
+test('the page for apps asks for this version of the script', () => {
+  const page = fs.readFileSync(path.join(ROOT, 'app', 'index.html'), 'utf8');
+  expect(page).toContain(`src="../venice-sandbox.user.js?v=${versionOf(USERSCRIPT).join('.')}"`);
 });
 
 test('the libraries previews load are the versions tested here', () => {

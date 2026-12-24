@@ -85,8 +85,9 @@
     <a class="button" href="./">Run code from your own AI chat</a>
   </div>
 </footer>
-<!-- The same script that runs on Venice. It finds the code on this page and shows the panel. -->
-<script src="../venice-sandbox.user.js"></script>
+<!-- The same script that runs on Venice. It finds the code on this page and shows the panel. With its
+     version in the address, browsers can't put an old one into a new page. -->
+<script src="../venice-sandbox.user.js?v=1.6.0"></script>
 <script>
 (() => {
   'use strict';

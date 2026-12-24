@@ -17,7 +17,7 @@ Everything else here tests these two.
 ## Changes
 
 - `main` is what people install, and Violentmonkey updates from it by itself. Never push to it. Build on a branch, open a pull request, and leave merging to the owner.
-- Raise `@version` with every change to the script, or nobody gets it. A test checks this.
+- Raise `@version` with every change to the script, or nobody gets it. The same number goes behind the `?v=` in `app/index.html`, or browsers could put an old script into a new page. Tests check both.
 - Some functions run inside the preview, not on Venice's page: the sections "console output", "a brake for code that never stops" and "module runner", and those marked "Runs in the preview". `buildDoc()` copies their source into the preview, so they can only use each other and the browser's own functions. Keep closing script tags and HTML comment openers out of them.
 - **Links that people have sent have to open forever.** So `makeGuesser()`, `pack()`, `unpack()` and `TYPICAL_CODE` can never change, not even a little. `tests/snippets/links.js` has a link that shows if they did. Something better needs another mark at the end of its links, next to the old way.
 - `findProjects()` decides which blocks belong together. It never relies on one sign alone, because file names and language labels can each be missing. Judge by what a file asks for and offers.
