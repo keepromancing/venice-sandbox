@@ -85,7 +85,10 @@ test.describe('the buttons on a phone', () => {
   test('fit in two rows, with the error button', async ({ venice }) => {
     await venice.open([{ label: 'js', code: "document.body.append('x');\nmissing();" }]);
     await expect(venice.ui('btn-error')).toBeVisible();
-    const rows = () => venice.ui('panel').evaluate((panel) => new Set(Array.from(panel.querySelectorAll('.bar > *:not([hidden])'), (part) => Math.round(part.getBoundingClientRect().top / 20))).size);
+    const rows = () => venice.ui('panel').evaluate((panel) => {
+      const middles = Array.from(panel.querySelectorAll('.bar > *:not([hidden])'), (part) => part.getBoundingClientRect()).map(({ top, bottom }) => (top + bottom) / 2);
+      return middles.sort((a, b) => a - b).filter((middle, i) => !i || middle > middles[i - 1] + 10).length;
+    });
     expect(await rows()).toBe(2);
     await venice.ui('btn-full').click();
     expect(await rows()).toBe(2);
