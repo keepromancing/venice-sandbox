@@ -17,6 +17,7 @@ const RUNS = {
   'create-react-app': [/2 in cart/, click('button')],
   'css-modules': [/card\s+panel/, null, ['text=card', 'rgb(11, 0, 0)'], ['text=panel', 'rgb(0, 11, 0)']],
   'deferred-library': [/1 < 2 < 3/],
+  'drafts-first': [/X\s+O[^]*|O[^]*X/, async (preview) => { await preview.getByLabel('Cell 1, empty').click(); await preview.getByLabel(/, O$/).waitFor(); }, ['[aria-label="Cell 1, X"]', 'rgb(37, 99, 235)']],
   flask: [/Hello from Flask/, null, ['h1', 'rgb(60, 0, 60)']],
   'forgot-exports': [/Due Dec 24/],
   'like-codepen': [/Pressed/, click('#go'), ['#go', 'rgb(3, 233, 244)']],
@@ -74,7 +75,7 @@ test.describe('projects', () => {
   }
 });
 
-// Nobody has seen how Venice's page is put together, so this tries several ways.
+// Venice marks its answers. The other layouts are for the day that it changes its page.
 test.describe('telling one answer from the next', () => {
   for (const layout of LAYOUTS) {
     test(layout, async ({ venice }) => {
@@ -105,6 +106,37 @@ test.describe('the panel with a project', () => {
     // One of them can still be opened alone.
     await venice.ui('select').selectOption('4');
     await venice.until((seen) => seen.block.includes('Square.jsx') && seen.previewing);
+  });
+
+  for (const thinking of ['folded', 'open']) {
+    test(`keeps drafts from the thinking apart, ${thinking}`, async ({ venice }) => {
+      const { answers } = chat('drafts-first');
+      await venice.openChat(answers, { thinking });
+      expect(await venice.ready()).toEqual(['7–13. [7 files] Tic-Tac-Toe (533L)']);
+      expect(await venice.ready('Drafts from the thinking')).toEqual([
+        '5. [tsx] Controls (39L)', '4. [tsx] Board (27L)', '3. [tsx] Cell (24L)', '2. [tsx] type CellProps = { (11L)', "1. [ts] export type Player = 'X' | 'O'; (18L)",
+      ]);
+      await expect(venice.ui('launcher')).toHaveText('◈ Sandbox (1)');
+      // A question that only made it think doesn't replace the game.
+      const thought = answers[0].slice(0, answers[0].indexOf('</think>'));
+      await venice.openChat([...answers, `${thought}</think>\n\nIt looks at every move that is left.`], { thinking });
+      expect((await venice.look()).block).toBe('7–13. [7 files] Tic-Tac-Toe (533L)');
+      await expect(venice.ui('launcher')).toHaveText('◈ Sandbox (1)');
+    });
+  }
+
+  test('code in another part that can be folded away still counts', async ({ venice, page }) => {
+    await venice.openChat(['<think>\n```html\n<h1>Made with a tool</h1>\n```\n</think>\nI made the page.\n```css\nh1 { color: red; }\n```']);
+    expect(await venice.ready('Drafts from the thinking')).toEqual(['1. [html] Made with a tool (1L)']);
+    await page.getByText('Thought Process').evaluate((heading) => { heading.textContent = 'Created index.html'; });
+    await expect.poll(() => venice.ready()).toEqual(['1–2. [2 files] Made with a tool (2L)']);
+  });
+
+  test('opens the single file when a later answer has everything in one', async ({ venice }) => {
+    const { answers } = chat('react-without-names');
+    await venice.openChat([...answers, "Here it is in one file:\n```tsx\nexport default function App() {\n  return <h1>All in one</h1>;\n}\n```"]);
+    await venice.until((seen) => /All in one/.test(seen.text) && seen.block === '5. [tsx] All in one (3L)');
+    expect(await venice.ready()).toEqual(['5. [tsx] All in one (3L)', '1–4. [4 files] App (36L)']);
   });
 
   test('shows and copies all files', async ({ venice }) => {
@@ -203,8 +235,9 @@ p {
     await venice.openChat([broken]);
     await (await venice.preview()).click('#start');
     await expect(venice.ui('btn-error')).toBeVisible();
-    expect(await venice.copied('btn-error')).toContain('> 7 |   time.textContent = secnds;');
-    await venice.write([broken, fixed]);
+    const message = await venice.copied('btn-error');
+    expect(message).toContain('> 7 |   time.textContent = secnds;');
+    await venice.write([broken, `<ask>\n${message}\n</ask>\n${fixed}`]);
     await expect(venice.ui('launcher')).toHaveText('◈ Sandbox (2)');
     await venice.ui('btn-close').click();
     await venice.ui('launcher').click();

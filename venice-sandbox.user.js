@@ -229,6 +229,8 @@
       return HTML_TAG.test(t) ? 'html' : 'xml';
     }
 
+    // An error message, or lines with their numbers like the ones it quotes: > 12 | const x = 1;
+    if (/^(?:Uncaught|Unhandled|Syntax error|Warning:|\w*(?:Error|Exception)(?: \[[\w-]+\])?: )/.test(t) || /^(?:[ \t>]*\d*[ \t]*\|[^\n]*(?:\n|$))+$/.test(code)) return 'text';
     const firstLine = t.split('\n').find((line) => line.trim() && !/^\s*#/.test(line)) || '';
     if (/^\s*(?:\$\s+\S|export\s+[A-Z_]+=|(?:sudo\s+)?(?:npm|npx|yarn|pnpm|bun|node|python3?|pip3?|git|cd|mkdir|curl|brew|apt(?:-get)?|docker)\s+[\w./@-])/.test(firstLine)) return 'bash';
     if (/^[[{]/.test(t)) {
@@ -258,12 +260,24 @@
     return 'text';
   }
 
+  // How Venice builds its page
+  const PAGE = {
+    message: '.assistant, [data-message-id]',
+    foldable: '.assistant .chakra-collapse', // a part of an answer, with its heading right before it
+    text: '.prose', // an answer, a question, or what the model thought first
+    block: '.codeblock',
+    language: '.code-block-header > span',
+  };
+
   // The language Venice gives for a block, if it does, and the file name some models put behind it
   function labelOf(codeEl, preEl) {
     const fromClass = /(?:language|lang)-([^\s"']+)/i.exec(`${codeEl?.className || ''} ${preEl?.className || ''}`);
+    const shown = preEl?.closest(PAGE.block)?.querySelector(PAGE.language)?.textContent.trim() || '';
     const labels = [
       fromClass && fromClass[1],
       ...[codeEl, preEl].flatMap((el) => [el?.getAttribute('data-language'), el?.getAttribute('data-lang')]),
+      // Words like "text" only say that the model gave no language.
+      /^(?!(?:plain)?te?xt$|code$|none$)[\w+#.-]+(?:[:=]\S+)?$/i.test(shown) && shown,
     ];
     return labels.map((label) => String(label || '').trim()).find(Boolean) || '';
   }
@@ -335,8 +349,10 @@
     if (main) return main[1];
     // Lines that say nothing about the program: 'use client', (() => {, (function () {
     const opener = /^(?:['"]use \w+['"]|[;(]*(?:async\s*)?(?:function\s*)?\(\)\s*(?:=>\s*)?\{$)/;
-    const first = lines.find((line) => !(isScript && opener.test(line))) || code.trim();
-    return first.slice(0, 48) || `${lang} block`;
+    // Nor does the first line of a comment like /* ------- *
+    const isRuler = (line = '') => /^(?:\/\/|\/?\*|<!--|--|#)[^\p{L}\d{}]*$/u.test(line);
+    const first = lines.find((line) => !isRuler(line) && !(isScript && opener.test(line))) || code.trim();
+    return (isRuler(lines[0]) ? first.replace(/^(?:\/\/+|\/?\*+|#+)\s*/, '') : first).slice(0, 48) || `${lang} block`;
   }
 
   // Replies often quote pieces of a program next to the program itself. A piece is code that
@@ -610,8 +626,8 @@
 
   const READERS = { page: readPage, style: readStyle, script: readScript };
 
-  // Models save themselves some typing: "// ... rest of the code stays the same". A function with
-  // nothing but "// ..." in it is only an example, though.
+  // Models save themselves some typing: "// ... rest of the code stays the same", "const LINES = [...]".
+  // A function with nothing but "// ..." in it is only an example, though.
   function looksCut(code) {
     const says = /(?:\/\/|\/\*|<!--)[\s*.…]*(?:the |your |all )?(?:rest|remaining|existing|previous|other)\b[^\n]{0,50}\b(?:code|unchanged|same|here|before|stays?|remains?|functions?|styles?|rules|imports|logic|components?|handlers?|markup|content)\b/i;
     const cuts = Array.from(code.matchAll(/(\S?)\s*(?:\/\/|\{?\/\*|<!--)[ *]*(?:\.{3}|…)[ *]*(?:\*\/\}?|-->)?[ \t]*(?:\n\s*(\S)|$)/g));
@@ -625,9 +641,10 @@
     const file = { role, marks: new Set(), ...(READERS[role] && READERS[role](code)), words: wordsIn(code), rows: rowsOf(code) };
     file.name = given || nameInCode(code) || nameAbove(above, role, file);
     file.isFull = role === 'page' && /<html[\s>]|<!doctype\s+html/i.test(code);
-    file.hasGaps = looksCut(code);
+    file.hasGaps = looksCut(code) || (role === 'style' && /\{\s*(?:\.{3}|…)\s*\}/.test(code));
     if (role === 'script') {
       const bare = bareJs(code);
+      file.hasGaps = file.hasGaps || /(?:[=(,:?[)]|=>|\breturn)\s*(?:\[\s*(?:\.{3}|…)\s*\]|\{\s*(?:\.{3}|…)\s*\}|\(\s*(?:\.{3}|…)\s*\))|[\w$]\(\s*(?:\.{3}|…)\s*\)/.test(bare);
       file.isReact = looksLikeJsx(code);
       file.mounts = /\b(?:createRoot|hydrateRoot|ReactDOM\s*\.\s*render)\s*\(/.test(bare);
       file.canStart = !/<html[\s>]/.test(bare) && (file.isReact ? looksWhole(code, 'jsx') : looksLikeDomJs(code) || /\bconsole\s*\.\s*\w+\s*\(/.test(bare));
@@ -696,9 +713,10 @@
   // Whether a script has to be compiled or linked before a browser can run it
   const needsLinking = (file, way) => file.lang !== 'js' || file.isReact || file.needs.some((need) => need.local && !need.fetched) || (way !== 'module' && /^\s*(?:import\b[^(.]|export\b)/m.test(bareJs(file.code)));
 
-  // The blocks of a chat as files, with a mark on those that are only a part of another block
+  // The blocks of a chat as files, with a mark on those that are only a part of another block.
+  // Drafts from the thinking aren't files.
   function readFiles(blocks) {
-    const files = blocks.flatMap(({ file, code, lang, title, answer = 0 }, at) => (file ? [{ ...file, at, code, lang, title, answer }] : []));
+    const files = blocks.flatMap(({ file, code, lang, title, answer = 0, isThought }, at) => (file && !isThought ? [{ ...file, at, code, lang, title, answer }] : []));
     // An answer with a page or an app of its own brings its own files. One without can be about
     // files from an earlier answer.
     const complete = new Set(files.filter((file) => file.isFull || (file.isReact && file.canStart && !file.hasGaps)).map(({ answer }) => answer));
@@ -790,9 +808,14 @@
       found.push(...made);
     }
 
-    // An answer can end with the file that brings the others together.
-    return found.filter((project) => !found.some((other) => other !== project && other.answer === project.answer && project.start !== undefined &&
-      other.start !== project.start && other.files.some(({ at }) => at === project.start)));
+    // An answer can end with the file that brings the others together. Or it has a finished version
+    // of what this one starts with, and the two share the other files: then this was a draft.
+    return found.filter((project) => !found.some((other) => {
+      if (other === project || other.answer !== project.answer || project.start === undefined || other.start === project.start) return false;
+      const start = project.files.find(({ at }) => at === project.start);
+      const isShared = ({ at }) => project.files.some((file) => file.at === at);
+      return other.files.some((file) => file.at === start.at || (file.at > start.at && file.name === start.name && replaces(file, start) && other.files.some(isShared)));
+    }));
   }
 
   // The file in a pool that has the name a path asks for
@@ -1014,6 +1037,10 @@
     const done = pages.map(fillPage);
     if (start) {
       startWith(start);
+      // An index.ts that only passes on what's in the project is a part of it, even if nothing asks for it.
+      const isIndex = (file) => file.role === 'script' && !file.isPart && !used.has(file.at) && file.hasExports && !file.declared.size && !file.acts &&
+        file.needs.length > 0 && file.needs.every((need) => need.local && used.has(findFile(need, file)?.at));
+      if (used.size > 1) own.filter(isIndex).forEach((file) => { use(file, `index.${file.lang}`); follow(file); });
       // Styles that nothing imports: the ones every project has, and if there are no others, all that suit it
       const isModule = (file) => /\.module\.\w+$/.test(file.name);
       const isBase = (file) => /(?:^|\/)(?:index|main|app|globals?|styles?|base|reset)\.\w+$/i.test(file.name);
@@ -3024,7 +3051,7 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
   // The nearest lines of text above a code block. Models often put the file name there.
   function linesAbove(pre) {
     const lines = [];
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(pre.closest(PAGE.text) || document.body, NodeFilter.SHOW_TEXT);
     walker.currentNode = pre;
     let box = null;
     let line = '';
@@ -3047,9 +3074,11 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     return lines.slice(0, 3);
   }
 
-  // Whether two code blocks are part of the same answer. Nothing on the page says so, but an
-  // answer has text between its code, right next to it. A list of answers doesn't.
+  // Whether two code blocks are part of the same answer. The page says so. Should Venice change its
+  // marks: an answer has text between its code, right next to it. A list of answers doesn't.
   function isSameAnswer(a, b) {
+    const [one, other] = [a, b].map((pre) => pre.closest(PAGE.message));
+    if (one || other) return one === other;
     let both = a.parentElement;
     let from = a;
     while (!both.contains(b)) {
@@ -3062,6 +3091,13 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     // Or each code block is wrapped on its own
     const isAlone = (box, pre) => box.textContent.length - pre.textContent.length < 40;
     return isAlone(from, a) && isAlone(to, b);
+  }
+
+  // Whether code is only a draft from the "Thought Process" above an answer. Venice keeps that on the
+  // page, even when it's folded away.
+  function isDraft(pre) {
+    const part = pre.closest(PAGE.foldable);
+    return Boolean(part) && /^\s*(?:thought|thinking|reasoning)/i.test(part.previousElementSibling?.textContent);
   }
 
   function scanBlocks() {
@@ -3080,11 +3116,11 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
       found.set(key, known.get(key) || readBlock(label, code, above));
       if (last && !isSameAnswer(last, pre)) answer += 1;
       last = pre;
-      blocks.push({ ...found.get(key), answer, key });
+      blocks.push({ ...found.get(key), answer, key, isThought: isDraft(pre) });
     }
     known = found;
     placeLauncher();
-    if (blocks.length && blocks.length === before.length && blocks.every(({ key }, i) => key === before[i].key && blocks[i].answer === before[i].answer)) {
+    if (blocks.length && blocks.length === before.length && blocks.every((block, i) => ['key', 'answer', 'isThought'].every((name) => block[name] === before[i][name]))) {
       blocks = before;
       return;
     }
@@ -3106,7 +3142,7 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
       console.warn('Venice sandbox: looking for projects failed.', error);
     }
     const parts = new Set([...files.filter(({ isPart }) => isPart), ...projects.flatMap((project) => project.files)].map(({ at }) => at));
-    blocks.forEach((block, i) => { block.whole = block.whole && !parts.has(i); });
+    blocks.forEach((block, i) => { block.whole = block.whole && !block.isThought && !parts.has(i); });
     // Files of a project go by their names.
     projects.forEach((project) => project.files.forEach((file) => { blocks[file.at].title = fullName(file); }));
     const count = blocks.filter((b) => b.whole).length + projects.length || blocks.length;
@@ -3153,18 +3189,21 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
       return;
     }
     const ready = [
-      ...blocks.map((b, i) => ({ at: i, whole: b.whole, id: String(i), text: `${i + 1}. [${b.lang}] ${b.title} (${b.lines}L)` })),
+      ...blocks.map((b, i) => ({ at: i, whole: b.whole, isThought: b.isThought, id: String(i), text: `${i + 1}. [${b.lang}] ${b.title} (${b.lines}L)` })),
       ...projects.map((p) => ({ at: p.newest + 0.5, whole: true, id: p.id, text: `${inShort(p.files.map(({ at }) => at + 1))}. [${p.files.length} files] ${p.title} (${p.lines}L)` })),
     ].sort((a, b) => a.at - b.at);
-    const sig = ready.map((item) => `${item.id}|${item.text}|${item.whole}`).join(';;');
+    const sig = ready.map((item) => `${item.id}|${item.text}|${item.whole}|${item.isThought}`).join(';;');
     if (sig !== lastSelectSig) {
       lastSelectSig = sig;
       const options = ready.map(({ id, text }) => new Option(text, id));
-      const whole = options.filter((_, i) => ready[i].whole);
-      const pieces = options.filter((_, i) => !ready[i].whole);
-      if (whole.length && pieces.length) {
+      const groups = [
+        ['Ready to run', ({ whole }) => whole],
+        ['Pieces and other code', ({ whole, isThought }) => !whole && !isThought],
+        ['Drafts from the thinking', ({ isThought }) => isThought],
+      ].map(([label, isIn]) => [label, options.filter((_, i) => isIn(ready[i]))]).filter(([, list]) => list.length);
+      if (groups.length > 1) {
         // Newest first, so the latest reply is at the top
-        elSelect.replaceChildren(...[['Ready to run', whole], ['Pieces and other code', pieces]].map(([label, list]) => {
+        elSelect.replaceChildren(...groups.map(([label, list]) => {
           const group = document.createElement('optgroup');
           group.label = label;
           group.append(...list.reverse());

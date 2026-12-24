@@ -40,6 +40,10 @@ test('names in the list say what a block is', () => {
     ['const WIN = [[0,1,2]];', 'js', "(() => {\n  'use strict';\n\n  const WIN = [[0,1,2]];\n})();"],
     ['Fibonacci numbers', 'python', '# Fibonacci numbers\ndef fib(n):\n    pass'],
     ['Buttons', 'css', '/* Buttons */\n.btn { color: red }'],
+    ['Types', 'ts', "import x from './x';\n\n/* ------- *\n * Types\n * ------- */\n\ntype Player = 1 | 2;"],
+    ['Board', 'jsx', '/* ======= *\n * Styles\n * ======= */\nexport default function Board() { return <p>x</p>; }'],
+    ['Settings', 'js', '// =========\n// Settings\n// =========\nlet speed = 3;'],
+    ['* {', 'css', '* {\n  margin: 0;\n}'],
   ]) expect(titleFor(text, lang)).toBe(name);
 });
 

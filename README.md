@@ -44,6 +44,7 @@ When an answer has several files, the list shows them as one project, like **2â€
 - File names help, but it works without them. The script looks at what each file asks for and what the others offer.
 - If a later answer only sends the file it changed, that gives a new version of the project with the other files as they were.
 - If an answer only sends a few lines to replace, the preview can't put them in. It tells you, and you can ask Venice for the complete file.
+- Models that think first often write drafts while they do. Those are at the end of the list, under **Drafts from the thinking**, and never get into a project.
 - **Code** shows all files, and **Copy** copies them with their names.
 - **Save .html** makes one file that works on its own.
 

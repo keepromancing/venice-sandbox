@@ -2,7 +2,7 @@ const { test, expect } = require('../support/venice');
 const { readBlock, readFiles, findProjects, projectTitle, buildDoc, pathMatch } = require('../support/script');
 const { chats, chat, blocksOf } = require('../support/answers');
 
-const find = (blocks) => findProjects(readFiles(blocks.map(({ label, code, above, answer }) => ({ ...readBlock(label, code, above), answer }))));
+const find = (blocks) => findProjects(readFiles(blocks.map(({ label, code, above, ...rest }) => ({ ...readBlock(label, code, above), ...rest }))));
 const listed = (project) => project.files.map(({ at, name, note }) => `${at + 1} ${name}${note ? ` (${note})` : ''}`).join(', ');
 const numbers = (text) => text.replace(/(\d+) [^,]*/g, '$1');
 
@@ -23,6 +23,15 @@ test.describe('which code blocks belong together', () => {
         expect(find(blocks).map(listed).map(numbers), name).toEqual(projects.map(numbers));
       }
     }
+  });
+
+  test('drafts from the thinking are left out', () => {
+    const { projects, answers } = chat('drafts-first');
+    // Should Venice's page stop saying what was only a thought, the finished files still win.
+    const blocks = blocksOf(answers).map((block) => ({ ...block, isThought: false }));
+    expect(find(blocks).map(listed)).toEqual(projects);
+    // Drafts are never used, not even if they are all there is.
+    expect(find(blocksOf(answers).map((block) => ({ ...block, isThought: true })))).toEqual([]);
   });
 
   test('also while an answer is still being written', () => {
@@ -102,11 +111,18 @@ test('code with gaps in it is not a complete file', () => {
     ['jsx', 'export default () => (\n  <main>\n    {/* ... */}\n    <p>x</p>\n  </main>\n);'],
     ['css', '/* ... other styles ... */\n.a { color: red; }'],
     ['html', '<body>\n  <!-- existing content -->\n  <p>x</p>\n</body>'],
+    ['ts', 'export const WIN_LINES = [...];\nexport const SIZE = 9;'],
+    ['js', 'function play(board) { ... }\nplay([]);'],
+    ['jsx', 'export default () => <p style={...}>x</p>;'],
+    ['js', 'const best = minimax(...);'],
+    ['css', '.a { ... }\n.b { color: red; }'],
   ]) expect(hasGaps(label, code), code).toBe(true);
   for (const [label, code] of [
     ['js', 'function send(message) {\n  // ...\n}\nsend(1);'],
     ['js', '// The other player moves next\nlet turn = 1;'],
     ['js', 'const all = [...first, ...rest];'],
+    ['js', 'function add(...numbers) { return sum(...numbers); }'],
+    ['jsx', 'export default () => <button title="[...]">Loading (...)</button>;'],
     ['css', '/* Previous button */\n.a { color: red; }'],
   ]) expect(hasGaps(label, code), code).toBe(false);
 });

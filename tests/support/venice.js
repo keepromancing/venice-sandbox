@@ -20,9 +20,9 @@ class Venice {
   }
 
   // The same with whole answers, including the text around their code
-  async openChat(answers, { layout, labels, ...options } = {}) {
+  async openChat(answers, { layout, labels, thinking, ...options } = {}) {
     await this.page.goto('https://venice.ai/chat');
-    await this.write(answers, { layout, labels });
+    await this.write(answers, { layout, labels, thinking });
     await this.start(options);
   }
 
@@ -53,9 +53,10 @@ class Venice {
     return this.page.locator(`#${id}`);
   }
 
-  // The programs in the list, newest first
-  ready() {
-    return this.ui('select').evaluate((select) => Array.from(select.options).filter((option) => option.parentElement.label !== 'Pieces and other code').map((option) => option.textContent));
+  // The programs in the list, newest first, or another part of it
+  ready(label = 'Ready to run') {
+    return this.ui('select').evaluate((select, group) => Array.from(select.options)
+      .filter(({ parentElement }) => parentElement === select || parentElement.label === group).map((option) => option.textContent), label);
   }
 
   // Presses a button, and returns what that puts on the clipboard.
