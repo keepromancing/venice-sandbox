@@ -19,8 +19,8 @@ Tap the update icon next to the script in Violentmonkey, or open the link again.
 
 Open one of these links and install it over the current one. It stays on that version until you open the main link again.
 
-- [1.2.1](https://raw.githubusercontent.com/keepromancing/venice-sandbox/v1.2.1/venice-sandbox.user.js)
-- [1.2.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/v1.2.0/venice-sandbox.user.js)
+- [1.2.1](https://raw.githubusercontent.com/keepromancing/venice-sandbox/fe5f82740ea4a8b37de7238266e2da8f6d4e8612/venice-sandbox.user.js)
+- [1.2.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/e4df2c00222c59048f8acf4baddca6b82bf0640c/venice-sandbox.user.js)
 
 ## What it can preview
 
