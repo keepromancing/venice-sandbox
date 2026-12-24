@@ -1,6 +1,6 @@
 // Plays the internet for the browser tests. Both browsers send everything through this proxy,
-// so the real venice.ai is never contacted. It answers for Venice, and for the sites that
-// previews load their libraries from.
+// so the real venice.ai is never contacted. It answers for Venice, for the sites that previews
+// load their libraries from, and for GitHub Pages, where the page in app/ is.
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const http = require('http');
@@ -8,7 +8,9 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 
-const MODULES = path.join(__dirname, '..', '..', 'node_modules');
+const ROOT = path.join(__dirname, '..', '..');
+const MODULES = path.join(ROOT, 'node_modules');
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
 
 const VENICE = `<!doctype html>
 <html lang="en">
@@ -34,6 +36,11 @@ function answer(request, response) {
   const send = (type, body) => response.writeHead(200, { 'content-type': type, 'access-control-allow-origin': '*' }).end(body);
   if (host === 'venice.ai') return send('text/html', VENICE);
   if (host === 'cdn.tailwindcss.com') return send('text/javascript', TAILWIND);
+  const [, own] = /^\/venice-sandbox\/((?:app\/)?[\w.-]*)(?:\?.*)?$/.exec(request.url) || [];
+  if (host === 'keepromancing.github.io' && own !== undefined) {
+    const file = path.join(ROOT, own.endsWith('/') ? `${own}index.html` : own);
+    if (fs.existsSync(file) && fs.statSync(file).isFile()) return send(TYPES[path.extname(file)] || 'text/plain', fs.readFileSync(file));
+  }
   if (request.url === '/a-slow-library') return setTimeout(() => send('text/javascript', 'window.library = true;'), 7000);
   // unpkg.com/react@18.3.1/umd/… comes from node_modules, if exactly that version is installed.
   const [, name, version, file] = /^\/((?:@[^/]+\/)?[^/@]+)@([\d.]+)\/([\w./-]+)$/.exec(request.url) || [];

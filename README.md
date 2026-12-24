@@ -28,6 +28,17 @@ Open one of these links and install it over the current one. It stays on that ve
 - [1.2.1](https://raw.githubusercontent.com/keepromancing/venice-sandbox/fe5f82740ea4a8b37de7238266e2da8f6d4e8612/venice-sandbox.user.js)
 - [1.2.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/e4df2c00222c59048f8acf4baddca6b82bf0640c/venice-sandbox.user.js)
 
+## For the Venice app and other AI apps
+
+Scripts like this only run in a browser. For apps, there's a page that runs the same previews: https://keepromancing.github.io/venice-sandbox/app/
+
+1. Copy an answer in the app.
+2. Open the page and tap **Paste answer**.
+
+Paste later answers the same way. If one only has the files that changed, the others stay as they were.
+
+To get the page on your home screen, open it in Chrome and choose **Add to Home screen**, then **Install**. Then it's in Android's share menu, too. What you paste stays on your device.
+
 ## What it can preview
 
 - HTML, SVG and CSS
