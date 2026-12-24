@@ -39,8 +39,10 @@ function answer(request, response) {
   const [, name, version, file] = /^\/((?:@[^/]+\/)?[^/@]+)@([\d.]+)\/([\w./-]+)$/.exec(request.url) || [];
   if (host === 'unpkg.com' && name && !file.includes('..')) {
     const folder = path.join(MODULES, name);
-    const installed = JSON.parse(fs.readFileSync(path.join(folder, 'package.json'), 'utf8')).version;
-    if (installed === version) return send('text/javascript', fs.readFileSync(path.join(folder, file)));
+    try {
+      const installed = JSON.parse(fs.readFileSync(path.join(folder, 'package.json'), 'utf8')).version;
+      if (installed === version) return send('text/javascript', fs.readFileSync(path.join(folder, file)));
+    } catch { /* not here, then */ }
   }
   return response.writeHead(404).end();
 }

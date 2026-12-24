@@ -230,7 +230,7 @@ export function LoginForm({ className, ...props }: React.ComponentProps<"div">) 
       <Button type="submit">Login</Button>
     </div>
   )
-}`, null, (preview) => /needs "@\/lib\/utils", which is in another file/.test(preview.text)],
+}`, null, (preview) => /needs "@\/lib\/utils", and no code block in this chat fits that name/.test(preview.text)],
 
   ['React 19 hook', 'jsx', code`
 import { useOptimistic, useState } from 'react';

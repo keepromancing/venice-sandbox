@@ -33,3 +33,25 @@ test('prefers what stopped the code over what it logged on the way', () => {
   expect(text).not.toContain('score is negative');
   expect(report(numbered(9), 'score is negative', 'another note')).toContain('score is negative');
 });
+
+test.describe('for a project', () => {
+  const files = [{ name: 'index.html', code: numbered(8) }, { name: 'src/game.js', code: numbered(30) }, { name: 'script.js', note: 'part 2', code: numbered(5) }];
+  const about = (...errors) => errorReport({ title: 'Snake', lang: 'project', code: 'all of it', files }, errors);
+
+  test('names the file, shows its lines and asks for whole files', () => {
+    expect(about('Uncaught TypeError: x is null\n    at move, line 11 of src/game.js\n    at line 4 of index.html')).toBe([
+      'I ran your project "Snake" (index.html, src/game.js, script.js (part 2)) and got this error:',
+      '```\nUncaught TypeError: x is null\n    at move, line 11 of src/game.js\n    at line 4 of index.html\n```',
+      'It points at line 11 of src/game.js:',
+      '```\n   8 | line 8;\n   9 | line 9;\n  10 | line 10;\n> 11 | line 11;\n  12 | line 12;\n  13 | line 13;\n```',
+      'Please fix it. Send me every file you change again, complete and with its file name above the code.',
+    ].join('\n\n'));
+  });
+
+  test('finds the file in other kinds of messages', () => {
+    expect(about('Syntax error in src/game.js: Unexpected token (19:3)')).toContain('It points at line 19 of src/game.js, but the mistake can be just before it:');
+    expect(about('Error: a\n    at line 2 of script.js (part 2)')).toContain('It points at line 2 of script.js (part 2):');
+    expect(about('A script from another site failed. The browser hides the details.')).not.toContain('It points at');
+    expect(about('Error: a\n    at line 2')).not.toContain('It points at');
+  });
+});

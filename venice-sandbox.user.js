@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Venice Live Code Sandbox
 // @namespace    local.venice.sandbox
-// @version      1.4.0
+// @version      1.5.0
 // @description  Sandboxed live preview drawer (including interactive Node CLI terminal) for code blocks on venice.ai
 // @match        https://venice.ai/*
 // @match        https://*.venice.ai/*
@@ -16,8 +16,9 @@
 
   const REACT_CDN =
     '<script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"><\/script>' +
-    '<script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"><\/script>' +
-    '<script crossorigin src="https://unpkg.com/@babel/standalone@7.29.9/babel.min.js"><\/script>';
+    '<script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"><\/script>';
+
+  const BABEL_CDN = '<script crossorigin src="https://unpkg.com/@babel/standalone@7.29.9/babel.min.js"><\/script>';
 
   const TAILWIND_CDN = '<script src="https://cdn.tailwindcss.com/3.4.17"><\/script>';
 
@@ -29,7 +30,7 @@
 
   const LANG_ALIASES = {
     html: 'html', htm: 'html', xhtml: 'html', svg: 'svg',
-    jsx: 'jsx', tsx: 'tsx', react: 'jsx',
+    jsx: 'jsx', tsx: 'tsx', react: 'jsx', javascriptreact: 'jsx', typescriptreact: 'tsx',
     css: 'css', scss: 'css', less: 'css',
     js: 'js', javascript: 'js', mjs: 'js', cjs: 'js',
     ts: 'ts', typescript: 'ts',
@@ -257,19 +258,28 @@
     return 'text';
   }
 
-  // The language Venice gives for a block, if it does
+  // The language Venice gives for a block, if it does, and the file name some models put behind it
   function labelOf(codeEl, preEl) {
-    const fromClass = /(?:language|lang)-([a-z0-9+#-]+)/i.exec(`${codeEl?.className || ''} ${preEl?.className || ''}`);
+    const fromClass = /(?:language|lang)-([^\s"']+)/i.exec(`${codeEl?.className || ''} ${preEl?.className || ''}`);
     const labels = [
       fromClass && fromClass[1],
       ...[codeEl, preEl].flatMap((el) => [el?.getAttribute('data-language'), el?.getAttribute('data-lang')]),
     ];
-    return labels.map((label) => String(label || '').trim().toLowerCase()).find(Boolean) || '';
+    return labels.map((label) => String(label || '').trim()).find(Boolean) || '';
   }
 
-  function detectLang(codeEl, preEl, code) {
-    const label = labelOf(codeEl, preEl);
-    return label ? LANG_ALIASES[label] || label : guessLang(code);
+  // Everything about a block that follows from its label, its code and the lines above it
+  function readBlock(label, code, above = []) {
+    const [, name, path] = /^([\w+#.-]*)[:=]?(.*)$/.exec(label);
+    const lang = name ? LANG_ALIASES[name.toLowerCase()] || name.toLowerCase() : guessLang(code);
+    const kind = previewKindFor(lang, code);
+    return {
+      lang, kind, code,
+      whole: looksWhole(code, kind),
+      title: titleFor(code, lang),
+      lines: code.split('\n').length,
+      file: readFile(lang, code, above, /\.\w+$/.test(path) ? path : ''),
+    };
   }
 
   function previewKindFor(lang, code) {
@@ -279,8 +289,8 @@
     if (lang === 'ts' && looksLikeJsx(code)) return 'jsx';
     if (lang === 'css') return 'css';
     if (lang === 'js') {
-      if (hasLocalImport(code)) return null;
       if (looksLikeJsx(code)) return 'jsx';
+      if (hasLocalImport(code)) return null;
       if (getUnsupportedModules(code).length > 0) return null;
       if (looksLikeCliNodeJs(code)) return 'node-cli';
       if (looksLikeNodeJs(code)) return null;
@@ -293,7 +303,7 @@
 
   function unpreviewableReason(lang, code) {
     if (lang === 'js' && hasLocalImport(code)) {
-      return "This script imports local files (./ or ../), so it can't run standalone in a single-file sandbox.";
+      return "This script imports other files, and not all of them are in this chat, so it can't run.";
     }
     if (lang === 'js') {
       const unsupported = getUnsupportedModules(code);
@@ -335,6 +345,9 @@
     if (!kind) return false;
     if (kind === 'svg' || kind === 'css') return true;
     if (kind === 'html') {
+      // Only an empty box that a script from another block will fill
+      const { mount, has } = readPage(code);
+      if (mount && !has.script && !/<script\b[^>]*\ssrc\s*=\s*["']?(?:https?:)?\/\//i.test(code)) return false;
       const unseen = /<!--[^]*?-->|<(?:link|meta|base)\b[^>]*>|<\/?head\b[^>]*>|<(title|style)\b[^]*?<\/\1>|<script\b[^>]*\ssrc\s*=[^>]*>\s*<\/script>/gi;
       return code.replace(unseen, '').trim() !== '';
     }
@@ -348,7 +361,7 @@
       const hasMarkup = /<\/|\/>|\bcreateElement\s*\(/.test(bare);
       return hasMarkup && /\bexport\s+default\b|\b(?:function|class|const|let|var)\s+[A-Z]/.test(bare);
     }
-    return !needsAPage(code) && /\bconsole\.\w+\s*\(|\b(?:alert|confirm|prompt)\s*\(|\bdocument\.(?:body|write)|\.(?:innerHTML|textContent|innerText|append|appendChild|prepend|replaceChildren|insert\w+)\b/.test(bare);
+    return !needsAPage(code) && readScript(code).acts && /\bconsole\.\w+\s*\(|\b(?:alert|confirm|prompt)\s*\(|\bdocument\.(?:body|write)|\.(?:innerHTML|textContent|innerText|append|appendChild|prepend|replaceChildren|insert\w+)\b/.test(bare);
   }
 
   // Whether a script looks for elements that it doesn't make itself, like the script.js of an
@@ -365,15 +378,689 @@
     return wanted.map((name) => name.replace(/^[#.]/, '')).some((name) => !/^(?:app|root|body|html|head)$/.test(name) && !own.includes(name));
   }
 
+  /* -------------------------------------------------- projects: code split over several blocks */
+
+  // What a file can be in a project
+  const ROLES = { html: 'page', css: 'style', js: 'script', jsx: 'script', ts: 'script', tsx: 'script', json: 'data', svg: 'image' };
+  const ENDINGS = { page: /\.html?$/i, style: /\.(?:css|s[ac]ss|less)$/i, script: /\.[cm]?[jt]sx?$/i, data: /\.json$/i, image: /\.svg$/i };
+  const roleOfPath = (path) => Object.keys(ENDINGS).find((role) => ENDINGS[role].test(path)) || 'script';
+
+  const FILE_NAME = /(?:(?:\([\w-]+\)|\[[\w.-]+\]|[\w@$~.-])+\/)*(?:\[[\w.-]+\]|[\w@$~.-])+\.(?:html?|css|s[ac]ss|less|[cm]?[jt]sx?|json|svg)(?![\w-]|[./]\w)/gi;
+  // These look like file names, but a text that mentions them means the library.
+  const LIBRARY = /^(?:alpine|angular|anime|babylon|backbone|brain|chart|d3|day|discord|electron|ember|express|fabric|handlebars|highlight|howler|jquery|knockout|konva|leaflet|lodash|marked|math|matter|ml5|moment|mustache|nest|next|node|nuxt|p5|paper|particles|phaser|pixi|plotly|popper|prism|ramda|react|require|socket|solid|swiper|tensorflow|three|tone|typed|underscore|velocity|vue|zdog)\.js$/i;
+
+  const shortPath = (path) => path.replace(/[?#].*$/, '').replace(/^(?:\.{0,2}\/|[@~]\/)+/, '');
+
+  // How many names at the end of two paths are the same. "./components/Board" and
+  // "src/components/Board.jsx" have two in common, "./components" and "components/index.js" one.
+  function pathMatch(a, b) {
+    const compare = (...paths) => {
+      const [x, y] = paths.map((path) => path.split('/').reverse());
+      const end = x.findIndex((part, i) => part !== y[i]);
+      return end < 0 ? x.length : end;
+    };
+    const [x, y] = [a, b].map((path) => shortPath(path).toLowerCase().replace(/\.(?:html?|css|s[ac]ss|less|[cm]?[jt]sx?|json|svg)$/, ''));
+    return Math.max(compare(x, y), compare(x.replace(/\/index$/, ''), y.replace(/\/index$/, '')));
+  }
+
+  // A file name in a comment on the first line: // src/App.jsx, /* style.css */, <!-- index.html -->
+  function nameInCode(code) {
+    const comment = /^\s*(?:<!doctype[^>]*>\s*|(['"])use \w+\1;?\s*)?(?:\/\/|\/\*|<!--|\{\/\*)[^\w@([]*(?:(?:file(?:name)?|path)\b[^\w@([]*)?/i.exec(code);
+    if (!comment) return '';
+    FILE_NAME.lastIndex = comment[0].length;
+    const name = FILE_NAME.exec(code);
+    FILE_NAME.lastIndex = 0;
+    return name && name.index === comment[0].length ? shortPath(name[0]) : '';
+  }
+
+  // A file name in the lines above a block, nearest first: "### src/App.jsx", "Save this as index.html:"
+  function nameAbove(lines, role, { main, needs = [] }) {
+    for (const [i, line] of lines.entries()) {
+      if (i && line.length > 70) continue; // further up, only a heading is about this block
+      const names = (line.replace(/\bhttps?:\S+/g, ' ').match(FILE_NAME) || []).filter((name) => roleOfPath(name) === role && !LIBRARY.test(name));
+      const own = names.filter((name) => !needs.some((need) => roleOfPath(need.path) === role && pathMatch(need.path, name)));
+      const name = own.find((path) => main && pathMatch(main, path)) || own[0];
+      if (name) return shortPath(name);
+    }
+    return '';
+  }
+
+  const rowsOf = (code) => new Set(code.split('\n').map((line) => line.trim()).filter((line) => line.length > 3));
+  const wordsIn = (text) => new Set(text.match(/[\w$-]{2,}/g));
+  const joined = (...sets) => new Set(sets.flatMap((set) => [...set]));
+
+  // Which part of one set is in another one too, from 0 to 1
+  function share(some, all) {
+    let count = 0;
+    some.forEach((item) => { if (all.has(item)) count += 1; });
+    return some.size ? count / some.size : 0;
+  }
+
+  /* What a file asks of others and what it has to offer. "marks" is what makes it recognizable
+     in another version: the names in it, or the selectors of a stylesheet. */
+
+  const attributeOf = (tag, name) => {
+    const found = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag);
+    return found ? found[1] ?? found[2] ?? found[3] : '';
+  };
+
+  // The path of a file that comes with the page, or '' for an address on the internet
+  function localPath(address) {
+    // Templates of Flask and Django: {{ url_for('static', filename='style.css') }}, {% static 'style.css' %}
+    const template = /\bfilename\s*=\s*['"]([^'"]+)|\{%\s*static\s+['"]([^'"]+)/.exec(address);
+    if (template) return template[1] || template[2];
+    return /^(?:[a-z][a-z\d+.-]*:|\/\/|#|\{|\s*$)/i.test(address) ? '' : address.trim();
+  }
+
+  // The scripts and stylesheets of a page. "way" says when a script runs: right "here", "late"
+  // (when the rest of the page is there), as a "module", or through the page's own "babel".
+  function readPage(code) {
+    const refs = [];
+    const needs = []; // data that its own scripts fetch
+    const has = { style: false, script: false };
+    for (const { 0: all, 1: css, 2: open, 3: js, index: at } of code.matchAll(/<!--[^]*?-->|<style\b[^>]*>([^]*?)<\/style\s*>|(<script\b[^>]*>)([^]*?)<\/script\s*>|<link\b[^>]*>/gi)) {
+      const ref = { at, end: at + all.length, tag: open || all };
+      if (css) has.style = has.style || css.trim() !== '';
+      else if (/^<link/i.test(all) && /\bstylesheet\b/i.test(attributeOf(all, 'rel'))) {
+        const path = localPath(attributeOf(all, 'href'));
+        if (path) refs.push({ ...ref, role: 'style', path });
+      } else if (open) {
+        const type = attributeOf(open, 'type').toLowerCase();
+        const way = /^text\/(?:babel|jsx)/.test(type) ? 'babel' : type === 'module' ? 'module'
+          : type && !/(?:java|ecma)script/.test(type) ? '' : /\s(?:defer|async)\b/i.test(open) ? 'late' : 'here';
+        const address = attributeOf(open, 'src');
+        const path = localPath(address);
+        if (!way) continue;
+        if (address) {
+          if (path || way === 'late') refs.push({ ...ref, role: 'script', way, path });
+          continue;
+        }
+        const asks = readScript(js).needs;
+        needs.push(...asks.filter((need) => need.fetched));
+        if (way === 'module' && asks.some((need) => need.local && !need.fetched)) {
+          refs.push({ ...ref, role: 'script', way: 'inline', path: '', code: js, line: code.slice(0, at + open.length).split('\n').length });
+        } else if (!/^\s*(?:tailwind\.config\s*=[^]*)?$/.test(js)) has.script = true;
+      }
+    }
+    const markup = code.replace(/<(script|style)\b[^]*?<\/\1\s*>/gi, '');
+    const marks = new Set(Array.from(markup.matchAll(/\s(?:id|class)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)).flatMap((found) => (found[1] || found[2] || '').split(/\s+/)).filter(Boolean));
+    const calls = new Set(Array.from(markup.matchAll(/\son\w+\s*=\s*["']\s*(\w+)\s*\(/gi), (found) => found[1]));
+    const body = markup.replace(/<!--[^]*?-->|<head\b[^]*?<\/head\s*>|<noscript\b[^]*?<\/noscript\s*>|<title\b[^]*?<\/title\s*>/gi, '');
+    const root = /<(\w+)[^>]*\sid\s*=\s*["']?(root|app|__next|main)\b[^>]*>\s*<\/\1>/i.exec(body);
+    // An empty box for a script to fill, and nothing else
+    const mount = root && !body.replace(root[0], '').replace(/<[^>]*>/g, '').trim() ? root[2] : '';
+    const links = Array.from(markup.matchAll(/\s(?:href|action)\s*=\s*["']([^"']+)["']/gi), (found) => localPath(found[1])).filter((path) => /\.html?(?:$|[?#])/i.test(path));
+    return { refs, needs, has, marks, calls, mount, links };
+  }
+
+  const CSS_IMPORT = /@import\s+(?:url\(\s*)?["']?([\w@~./-]+\.css)["']?\s*\)?[^;]*;/g;
+
+  function readStyle(code) {
+    const css = code.replace(/\/\*[^]*?\*\//g, '');
+    const selectors = (css.match(/[^{};]+(?=\{)/g) || []).map((selector) => selector.replace(/\s+/g, ' ').trim());
+    const names = new Set(selectors.join(' ').match(/(?<=[.#])-?[A-Za-z_][\w-]*/g));
+    const tags = new Set(selectors.join(' ').replace(/@[^{]*|[.#:[][\w-]+/g, ' ').match(/[a-z][a-z\d]*/g));
+    const isGlobal = selectors.some((selector) => /^(?:\*|html\b|body\b|:root\b)/.test(selector)) || /@(?:tailwind|import|theme)\b/.test(css);
+    const needs = Array.from(css.matchAll(CSS_IMPORT), (found) => found[1]).filter(localPath).map((path) => ({ path, names: [], local: true }));
+    return { marks: new Set(selectors), names, tags, isGlobal, needs };
+  }
+
+  // Imports, exports and top-level names of a script, and the elements it looks for in the page
+  function readScript(code) {
+    const parts = partsOf(code).filter(({ type }) => type !== 'space' && type !== 'comment');
+    const needs = [];
+    const gives = new Set();
+    const declared = new Set();
+    const wanted = new Set();
+    let main = '';
+    let hasMain = false;
+    const startsLine = ({ prev, at }) => !prev || prev.text === ';' || code.slice(prev.at + prev.text.length, at).includes('\n');
+
+    const isLocal = (path) => /^(?:\.{1,2}(?:\/|$)|\/|[@~]\/)/.test(path);
+    const need = (path, names, extra) => needs.push({ path, names, local: isLocal(path), ...extra });
+    // The names in "{ a, b as c, type D }", each as [there, here]
+    const listed = (text) => ((/\{([^}]*)\}/.exec(text) || [])[1] || '').split(',').map((item) => item.trim().replace(/^type (?!as\b)/, ''))
+      .filter(Boolean).map((item) => item.split(' as ').map((name) => name.trim()));
+    // The next parts as text, up to a string or a limit
+    const following = (from, limit) => {
+      const end = parts.findIndex((part, i) => i > from && (part.type === 'string' || i - from > limit));
+      const stop = end < 0 ? parts.length : end;
+      return { text: parts.slice(from + 1, stop).map((part) => part.text).join(' '), string: parts[stop] && parts[stop].type === 'string' ? parts[stop].text.slice(1, -1) : '' };
+    };
+
+    parts.forEach(({ type, text, prev }, i) => {
+      const next = parts[i + 1];
+      if (type === 'string' && prev && prev.text === '(' && prev.prev) {
+        const call = prev.prev.text;
+        const value = text.slice(1, -1);
+        if (call === 'require') {
+          const names = /(?:const|let|var) (\{[^}]*\}) = require \($/.exec(parts.slice(Math.max(0, i - 40), i).map((part) => part.text).join(' '));
+          need(value, names ? listed(names[1].replace(/ : /g, ' as ')).map(([name]) => name) : []);
+        } else if (call === 'import') need(value, [], { later: true });
+        else if (call === 'fetch' && localPath(value) && /\.(?:json|svg|html?|css)$/i.test(value)) needs.push({ path: value, names: [], local: true, fetched: true });
+        else if (/^getElements?By/.test(call)) wanted.add(value);
+        else if (/^querySelector/.test(call)) (value.match(/[#.][\w-]+/g) || []).forEach((name) => wanted.add(name.slice(1)));
+        return;
+      }
+      if (type !== 'word' || (prev && prev.text === '.')) return;
+      if (/^(?:function|class|const|let|var|interface|enum)$/.test(text)) {
+        const name = next && next.text === '*' ? parts[i + 2] : next;
+        if (name && name.type === 'word' && !/^(?:extends|enum)$/.test(name.text)) declared.add(name.text);
+        // const [board, setBoard] = …, const { width, height: h } = …
+        if (name && /^[[{]$/.test(name.text)) {
+          for (let k = parts.indexOf(name) + 1; k < parts.length && parts[k].open !== name; k += 1) {
+            if (parts[k].type === 'word' && parts[k].inside === name && parts[k + 1] && parts[k + 1].text !== ':') declared.add(parts[k].text);
+          }
+        }
+      }
+      if ((text !== 'import' && text !== 'export') || !startsLine(parts[i])) return;
+
+      if (text === 'import') {
+        if (next && next.type === 'string') need(next.text.slice(1, -1), []);
+        const { text: clause, string: path } = following(i, 400);
+        if (!path || !/ from$/.test(` ${clause}`)) return;
+        const names = listed(clause).map(([name]) => name);
+        const own = /^(?!type\b(?! from\b| ,))([\w$]+)(?= ,| from$)/.exec(clause);
+        if (own) names.push('default');
+        if (/\* as /.test(clause)) names.push('*');
+        need(path, names, { as: own ? own[1] : '', typeOnly: /^type (?!from\b|,)/.test(clause) });
+        return;
+      }
+      const { text: clause, string: path } = following(i, 60);
+      if (/^default\b/.test(clause)) {
+        hasMain = true;
+        const named = /^default (?:async )?(?:function|class) (?:\* )?(?!extends\b)([\w$]+)/.exec(clause) || /^default (?!(?:async|function|class|new)\b)([\w$]+)\b(?! [.(=])/.exec(clause) || /^default [\w$ .]+\( ([A-Z][\w$]*)/.exec(clause);
+        main = named ? named[1] : '';
+      } else if (/^[{*]/.test(clause)) {
+        const isFrom = /(?:\}|\*(?: as [\w$]+)?) from$/.test(clause);
+        const names = listed(clause);
+        names.forEach(([name, as = name]) => {
+          if (as !== 'default') gives.add(as);
+          else { hasMain = true; main = name; }
+        });
+        if (isFrom && path) need(path, names.length ? names.map(([name]) => name) : ['*'], { passesOn: true });
+        if (isFrom && !names.length) gives.add('*');
+      } else {
+        const name = /^(?:declare )?(?:abstract )?(?:async )?(?:const|let|var|function|class|enum|type|interface|namespace) (?:\* )?([\w$]+)/.exec(clause);
+        if (name) gives.add(name[1]);
+        else (/^(?:const|let|var) [[{]([^=]*)[\]}]/.exec(clause) || ['', ''])[1].match(/[\w$]+/g)?.forEach((found) => gives.add(found));
+      }
+    });
+
+    // Whether it does something by itself, rather than only define things: a statement that isn't a
+    // definition, or a call of something it defined
+    const acts = parts.some((part, i) => {
+      const { type, text, prev, inside } = part;
+      if (inside || type === 'string' || (prev && prev.text === '.')) return false;
+      if (type === 'word' && declared.has(text) && parts[i + 1] && parts[i + 1].text === '(' && !(prev && /^(?:function|\*)$/.test(prev.text))) return true;
+      const canStart = startsLine(part) && (!prev || prev.type !== 'mark' || /^[;)\]}]$/.test(prev.text));
+      return canStart && (type === 'word'
+        ? !/^(?:const|let|var|function|class|async|import|export|type|interface|enum|declare|abstract|namespace|else|catch|finally|extends|implements|of|in|as|from)$/.test(text)
+        : /^[([!+]$/.test(text) && (!prev || prev.text === ';' || prev.text === '}'));
+    });
+
+    const common = /\bmodule\s*\.\s*exports\s*=\s*(?:\{([^{}]*)\}|([\w$]+))/.exec(bareJs(code));
+    if (common) {
+      hasMain = true;
+      main = common[2] || '';
+      (common[1] || '').match(/[\w$]+/g)?.forEach((name) => gives.add(name));
+    }
+    return { needs, gives, main, hasMain, declared, wanted, acts, marks: joined(declared, wanted, gives), hasExports: hasMain || gives.size > 0 };
+  }
+
+  const READERS = { page: readPage, style: readStyle, script: readScript };
+
+  // Models save themselves some typing: "// ... rest of the code stays the same". A function with
+  // nothing but "// ..." in it is only an example, though.
+  function looksCut(code) {
+    const says = /(?:\/\/|\/\*|<!--)[\s*.…]*(?:the |your |all )?(?:rest|remaining|existing|previous|other)\b[^\n]{0,50}\b(?:code|unchanged|same|here|before|stays?|remains?|functions?|styles?|rules|imports|logic|components?|handlers?|markup|content)\b/i;
+    const cuts = Array.from(code.matchAll(/(\S?)\s*(?:\/\/|\{?\/\*|<!--)[ *]*(?:\.{3}|…)[ *]*(?:\*\/\}?|-->)?[ \t]*(?:\n\s*(\S)|$)/g));
+    return says.test(code) || cuts.some(([, before, after]) => !(before === '{' && after === '}'));
+  }
+
+  // A block as a file of a project
+  function readFile(lang, code, above, given) {
+    const role = ROLES[lang];
+    if (!role) return null;
+    const file = { role, marks: new Set(), ...(READERS[role] && READERS[role](code)), words: wordsIn(code), rows: rowsOf(code) };
+    file.name = given || nameInCode(code) || nameAbove(above, role, file);
+    file.isFull = role === 'page' && /<html[\s>]|<!doctype\s+html/i.test(code);
+    file.hasGaps = looksCut(code);
+    if (role === 'script') {
+      const bare = bareJs(code);
+      file.isReact = looksLikeJsx(code);
+      file.mounts = /\b(?:createRoot|hydrateRoot|ReactDOM\s*\.\s*render)\s*\(/.test(bare);
+      file.canStart = !/<html[\s>]/.test(bare) && (file.isReact ? looksWhole(code, 'jsx') : looksLikeDomJs(code) || /\bconsole\s*\.\s*\w+\s*\(/.test(bare));
+    }
+    return file;
+  }
+
+  // Whether a stylesheet is about what a page or its scripts contain. "words" are all words in
+  // those, which can also have the start of a class name: 'panel-' + theme
+  function suits(file, words) {
+    const all = [...file.names, ...file.tags];
+    const isThere = (name) => words.has(name) || Array.from(name.matchAll(/[-_]+/g)).some(({ 0: dash, index }) => index && words.has(name.slice(0, index + dash.length)));
+    return file.isGlobal || !all.length || all.filter(isThere).length >= all.length * 0.3;
+  }
+
+  // Whether a file only repeats lines of a longer one. One that imports something else doesn't.
+  function isQuoteOf(file, whole) {
+    const imports = ({ needs = [] }) => needs.filter((need) => need.local).map(({ path }) => path);
+    return file.code.length < whole.code.length * 0.7 && share(file.rows, whole.rows) >= 0.8 && imports(file).every((path) => imports(whole).includes(path));
+  }
+
+  // Whether a file is a new version of an older one, not just a piece of it or something else
+  function replaces(file, old) {
+    if (file.role !== old.role || file.hasGaps || (old.isFull && !file.isFull)) return false;
+    const isNamed = Boolean(file.name && old.name);
+    if (isNamed && pathMatch(file.name, old.name) < Math.min(...[file.name, old.name].map((name) => shortPath(name).split('/').length))) return false;
+    if (isQuoteOf(file, old)) return false;
+    const kept = share(old.marks, file.marks);
+    if (isNamed) return kept >= 0.35 || file.code.length >= old.code.length * 0.6;
+    if (old.hasExports) {
+      // Files of one project can look alike without their names, like a circle.js and a square.js.
+      const offers = ({ gives, main }) => new Set([...gives, main].filter(Boolean));
+      const isOther = file.answer === old.answer && !(old.main && file.main === old.main);
+      return !isOther && kept >= 0.5 && share(offers(old), offers(file)) >= 0.6;
+    }
+    const alike = share(old.rows, file.rows);
+    return kept >= 0.6 && (old.role === 'style' || alike >= (old.marks.size > 1 ? 0.4 : 0.6));
+  }
+
+  // Whether a file is only a part of a longer one, like the lines that an explanation quotes
+  function isPartOf(file, whole) {
+    if (file.code.length > whole.code.length * 0.7) return false;
+    if (whole.role === 'page' && whole.has[file.role]) {
+      const rows = [...file.rows];
+      return rows.filter((row) => whole.code.includes(row)).length >= rows.length * 0.8 ||
+        (file.answer === whole.answer && !file.name && share(file.names || file.declared, whole.words) >= 0.8);
+    }
+    if (file.role !== whole.role) return false;
+    if (isQuoteOf(file, whole)) return true;
+    if (file.isFull || (file.hasExports && !file.hasGaps)) return false;
+    if (file.name && whole.name) return pathMatch(file.name, whole.name) > 0 && !replaces(file, whole);
+    return !file.name && share(file.marks, whole.marks) >= 0.8;
+  }
+
+  // Whether a later file changes something in an older one without being a complete version of it
+  function changes(file, old) {
+    const isSame = file.name && old.name ? pathMatch(file.name, old.name) > 0 : share(file.declared || file.names || file.marks, old.words) >= 0.8;
+    return isSame && !Array.from(file.rows).every((row) => old.code.includes(row));
+  }
+
+  // Code for a server, a build tool or a test. It can't be a part of what the preview shows.
+  const isForPreview = ({ name, code }) =>
+    !/(?:^|\/)(?:[\w.-]+\.(?:config|test|spec|stories|d)|setupTests)\.\w+$/.test(name) &&
+    !/\b(?:require\s*\(\s*|from\s+|import\s+)['"](?:node:[\w/]+|express|fs|path|os|https?|net|child_process|cors|mongoose|dotenv|body-parser|vite|vitest|jest|webpack|@vitejs\/[\w-]+|@testing-library\/[\w-]+)['"]/.test(code);
+
+  // Whether a script has to be compiled or linked before a browser can run it
+  const needsLinking = (file, way) => file.lang !== 'js' || file.isReact || file.needs.some((need) => need.local && !need.fetched) || (way !== 'module' && /^\s*(?:import\b[^(.]|export\b)/m.test(bareJs(file.code)));
+
+  // The blocks of a chat as files, with a mark on those that are only a part of another block
+  function readFiles(blocks) {
+    const files = blocks.flatMap(({ file, code, lang, title, answer = 0 }, at) => (file ? [{ ...file, at, code, lang, title, answer }] : []));
+    // An answer with a page or an app of its own brings its own files. One without can be about
+    // files from an earlier answer.
+    const complete = new Set(files.filter((file) => file.isFull || (file.isReact && file.canStart && !file.hasGaps)).map(({ answer }) => answer));
+    files.forEach((file) => {
+      const isWanted = files.some((page) => page.answer === file.answer && page.refs && page.refs.some((ref) => ref.path && ref.role === file.role));
+      const wholes = files.filter((other) => other !== file && (other.answer === file.answer || (other.at < file.at && !complete.has(file.answer))) &&
+        !(isWanted && other.role === 'page') && isPartOf(file, other));
+      file.isPart = file.hasGaps || wholes.length > 0;
+      // A few rules that change the looks of something from an earlier answer
+      file.isExtra = file.isPart && file.role === 'style' && wholes.every((other) => other.answer !== file.answer && !isQuoteOf(file, other));
+    });
+    return files;
+  }
+
+  // Finds the files that belong together: a page with its styles and scripts, or scripts that
+  // import each other. A later answer often sends only the file it changed. That gives a new
+  // project with the other files as they were.
+  function findProjects(files) {
+    if (!files.some((file) => file.role === 'style' || (file.refs || file.needs || []).length)) return [];
+
+    // An answer can show several versions or examples, each with its own set of files.
+    const startsOver = (file, other) => !file.isPart && !other.isPart &&
+      (replaces(file, other) || (file.role === 'page' && other.role === 'page' && !(file.name && other.name)));
+    const sets = [];
+    for (const file of files) {
+      const set = sets[sets.length - 1];
+      if (!set || set[0].answer !== file.answer || set.some((other) => startsOver(file, other))) sets.push([file]);
+      else set.push(file);
+    }
+
+    const found = [];
+    let latest = []; // the newest version of every project
+    for (const own of sets) {
+      const { answer } = own[0];
+      // A new version without a name goes by the name that the file had.
+      const known = latest.flatMap((project) => project.files);
+      own.filter((file) => !file.name && !file.isPart).forEach((file) => {
+        const [old] = known.filter((one) => replaces(file, one) && !own.some((other) => other.name === one.name)).sort((a, b) => share(b.rows, file.rows) - share(a.rows, file.rows));
+        if (old) file.name = old.name;
+      });
+      const made = [];
+      const around = {
+        own,
+        beside: files.filter((file) => file.answer === answer && !own.includes(file)),
+        before: files.filter((file) => file.at < own[0].at && file.answer !== answer).reverse(),
+        isTaken: (file) => made.some((project) => project.files.some(({ at }) => at === file.at)),
+      };
+      const fileAt = (project, at) => project.files.find((file) => file.at === at);
+      const add = (project, base) => {
+        if (project.files.length < 2 || !project.files.some(({ at }) => own.some((file) => file.at === at))) return;
+        made.push(project);
+        latest = [project, ...latest.filter((other) => other !== base)];
+      };
+      // The project that a page or a script continues. The name alone isn't enough: every answer has an index.html.
+      const baseOf = (file) => latest.find((project) => !made.includes(project) && project.files.some((old) => replaces(file, old) && share(old.marks, file.marks) >= 0.35));
+
+      // Pages first. Pages that link to each other are one project.
+      const isLinked = (a, b) => [[a, b], [b, a]].some(([from, to]) => to.name && from.links.some((path) => pathMatch(path, to.name)));
+      let pages = own.filter((file) => file.role === 'page' && !file.isPart);
+      while (pages.length) {
+        const base = baseOf(pages[0]);
+        const old = base ? base.pages.map(({ at }) => fileAt(base, at)) : [];
+        const group = [pages[0]];
+        for (const page of group) group.push(...pages.filter((other) => !group.includes(other) && [page, ...old].some((one) => isLinked(one, other))));
+        pages = pages.filter((page) => !group.includes(page));
+        const kept = old.map((page) => group.find((file) => replaces(file, page)) || page);
+        add(assemble({ pages: [...new Set([...kept, ...group])] }, base, around), base);
+      }
+
+      // Then scripts that import others or come with styles, if nothing else in the set uses them. A
+      // new version of something further down in an older project isn't where a project starts.
+      const starts = own.filter((file) => file.role === 'script' && file.canStart && !file.isPart && isForPreview(file) && !around.isTaken(file))
+        .map((file) => ({ file, base: baseOf(file) }))
+        .filter(({ file, base }) => !base || (base.start !== undefined && replaces(file, fileAt(base, base.start))))
+        .map(({ file, base }) => ({ project: assemble({ start: file }, base, around), base }));
+      starts.filter(({ project }) => !starts.some((other) => other.project !== project && fileAt(other.project, project.start)))
+        .forEach(({ project, base }) => add(project, base));
+
+      // Last, projects from earlier answers that get a new version of one of their files, or more styles.
+      for (const base of latest.filter((project) => !made.includes(project))) {
+        // Styles for what's in the project, unless the answer has a program of its own
+        const isMore = (file) => file.role === 'style' && (file.isExtra || !file.isPart) && base.files.some((old) => old.role === 'style') &&
+          !made.some((project) => project.files.every(({ at }) => at >= own[0].at)) &&
+          share(joined(file.names, file.tags), joined(...base.files.map(({ words }) => words))) >= 0.5;
+        const isNews = (file) => !around.isTaken(file) && (base.files.some((old) => replaces(file, old)) || isMore(file));
+        if (!own.some(isNews)) continue;
+        add(assemble(base.pages.length ? { pages: base.pages.map(({ at }) => fileAt(base, at)) } : { start: fileAt(base, base.start) }, base, around), base);
+      }
+      found.push(...made);
+    }
+
+    // An answer can end with the file that brings the others together.
+    return found.filter((project) => !found.some((other) => other !== project && other.answer === project.answer && project.start !== undefined &&
+      other.start !== project.start && other.files.some(({ at }) => at === project.start)));
+  }
+
+  // The file in a pool that has the name a path asks for
+  function byName(pool, path, role, by) {
+    const matches = pool.filter((file) => file.role === role && file.name && !(by && file.at === by.at)).map((file) => ({ file, match: pathMatch(path, file.name) }));
+    const best = Math.max(1, ...matches.map(({ match }) => match));
+    const close = matches.filter(({ match }) => match === best).map(({ file }) => file);
+    return close.find((file) => !file.isPart) || close[0];
+  }
+
+  // Puts together one project from its pages, or from the script it starts with. It looks for the
+  // other files in its own set, then beside that in the same answer, then in "base", which is the
+  // project as it was before, and then in all earlier answers.
+  function assemble({ pages = [], start = null }, base, { own, beside, before, isTaken }) {
+    const old = base ? base.files : [];
+    const used = new Map(); // the files so far, by their place in the chat
+    const uses = {}; // for every path that was asked for, the files that came
+    const links = {}; // for every file with imports, what those lead to
+    const styles = []; // the imported ones, in order
+    const missing = [];
+
+    function use(file, name, note = '') {
+      if (used.has(file.at)) return file.at;
+      used.set(file.at, { ...file, name: file.name || name, note });
+      if (file.role === 'style' && file.needs.length) {
+        links[file.at] = {};
+        for (const need of file.needs) {
+          const other = findFile(need, file);
+          if (other) links[file.at][need.path] = use(other, shortPath(need.path));
+        }
+      }
+      return file.at;
+    }
+
+    /* ---- files that a page asks for ---- */
+
+    const olderFor = (path) => (base && base.uses[path] ? base.uses[path].map((at) => old.find((file) => file.at === at)) : []);
+
+    // Chooses between a file as it was and what an answer brings. A new version replaces it, a few
+    // more styles are added to it, and a piece of a script is left out. "words" are those of the page.
+    function renew(older, fresh, words) {
+      const news = fresh.filter((file) => !older.some((old) => isQuoteOf(file, old)));
+      if (!older.length || !news.length) return older.length ? older : fresh;
+      const first = older.filter((file) => file.note !== 'added');
+      if (first.length > 1) return older.map((old) => news.find((file) => replaces(file, old)) || old);
+      // How much of the page a file deals with
+      const reach = (file) => Array.from(file.names ? joined(file.names, file.tags) : file.marks).filter((name) => words.has(name)).length;
+      const whole = news.find((file) => replaces(file, first[0])) || news.find((file) => !file.hasGaps && reach(file) >= Math.max(1, reach(first[0]) * 0.6));
+      const isStyle = first[0].role === 'style';
+      if (whole) return [whole, ...news.filter((file) => file !== whole && isStyle)];
+      return isStyle ? [...older, ...news] : older;
+    }
+
+    function place(path, list, name) {
+      uses[path] = list.map((file, i) => use(file, name, !i ? '' : file.answer === list[0].answer ? `part ${i + 1}` : 'added'));
+      return uses[path];
+    }
+
+    // The scripts that none of the others import, those that draw something first
+    function topsOf(scripts) {
+      const isImported = (file) => scripts.some((other) => other !== file && other.needs.some((need) => need.local && findFile(need, other)?.at === file.at));
+      return scripts.filter((file) => file.canStart && !isImported(file)).sort((a, b) => b.mounts - a.mounts || b.isReact - a.isReact);
+    }
+
+    // What there is for a page that asks for a file by a name that no block has
+    function spare(role, page, older) {
+      const isAsked = (file) => file.name && [...own, ...old].some((other) => (other.refs || other.needs || []).some((ref) => ref.path && pathMatch(ref.path, file.name)));
+      const isFree = (file) => file.role === role && (!file.isPart || (file.isExtra && older.length > 0)) &&
+        !used.has(file.at) && !isTaken(file) && !isAsked(file) && (role !== 'script' || isForPreview(file));
+      const pool = [own, beside].map((list) => list.filter(isFree)).find((list) => list.length) || [];
+      if (pool.length < 2) return pool;
+      if (role === 'style') {
+        const words = joined(page.words, ...own.filter((file) => file.role === 'script').map((file) => file.words));
+        // Another take on the same rules is an alternative, not a part.
+        return pool.filter((file) => suits(file, words)).filter((file, i, list) => !list.slice(0, i).some((other) => share(file.marks, other.marks) >= 0.5));
+      }
+      if (pool.some((file) => file.hasExports || file.needs.some((need) => need.local))) return topsOf(pool).slice(0, 1);
+      // An answer that goes step by step has one script in several blocks. One that does its work
+      // alone needs none of the others.
+      const largest = pool.reduce((most, file) => (file.code.length > most.code.length ? file : most));
+      const leansOn = (file) => [...file.declared].some((name) => largest.words.has(name) && !largest.declared.has(name));
+      return largest.acts && !pool.some((file) => file !== largest && leansOn(file)) ? [largest] : pool;
+    }
+
+    function fillPage(page) {
+      use(page, 'index.html');
+      const places = page.refs.map(() => []); // for each link to a file, what goes there
+      const loose = { style: [], script: [] }; // what the page forgot to link to
+      const words = joined(page.words, ...own.filter((file) => file.role === 'script').map((file) => file.words));
+      for (const role of ['style', 'script']) {
+        const open = [];
+        page.refs.forEach(({ role: wanted, path }, i) => {
+          if (wanted !== role || !path) return;
+          const named = byName(own, path, role) || byName(beside, path, role);
+          if (uses[path]) places[i] = uses[path]; // another page has it too
+          else if (named) places[i] = place(path, renew(olderFor(path), [named], words), shortPath(path));
+          else open.push(i);
+        });
+        if (open.length) {
+          const extra = spare(role, page, open.flatMap((i) => olderFor(page.refs[i].path)));
+          open.forEach((i, k) => {
+            const { path } = page.refs[i];
+            const list = [...renew(olderFor(path), open.length === 1 ? extra : extra.slice(k, k + 1), words)];
+            // Every program has a script.js, so an earlier one has to be about this page.
+            const isAbout = (file) => (role === 'style' ? suits(file, words) : !file.wanted.size || share(file.wanted, page.marks) >= 0.5);
+            if (!list.length) list.push(...[byName(old, path, role), byName(before, path, role)].filter((file) => file && isAbout(file)).slice(0, 1));
+            if (list.length) places[i] = place(path, list, shortPath(path));
+            else missing.push({ path, by: page.at });
+          });
+        } else if (!page.has[role] && !page.refs.some((ref) => ref.role === role && (ref.path || ref.way === 'inline'))) {
+          const belongs = (file) => (role === 'style' ? suits(file, words) : !needsLinking(file) &&
+            (share(file.wanted, page.marks) >= 0.5 || share(page.calls, file.declared) > 0 || (!file.wanted.size && looksLikeDomJs(file.code) && !page.mount)));
+          const older = olderFor(`(${role})`);
+          const extra = spare(role, page, older);
+          loose[role] = place(`(${role})`, renew(older, extra.some(belongs) ? extra : [], words), role === 'style' ? 'style.css' : 'script.js');
+        }
+      }
+
+      // The scripts that have to go through the module runner
+      const begins = [];
+      page.refs.forEach((ref, i) => {
+        if (ref.way === 'inline') {
+          // Blank lines in front keep its line numbers right.
+          const file = { ...readScript(ref.code), role: 'script', lang: 'js', at: `${page.at}.${i}`, name: page.name || 'index.html', words: page.words, code: '\n'.repeat(ref.line - 1) + ref.code, isInline: true };
+          used.set(file.at, file);
+          follow(file);
+          begins.push(file.at);
+        } else if (ref.role === 'script' && ref.way !== 'babel') {
+          const linked = places[i].map((at) => used.get(at)).filter((file) => needsLinking(file, ref.way));
+          linked.forEach(follow);
+          if (linked.length) begins.push(...places[i]);
+        }
+      });
+
+      // An empty box, and no script for it: that's for the script that nothing else imports.
+      let app;
+      if (page.mount && !page.has.script && !begins.length && !loose.script.length && !places.some((list, i) => list.length && page.refs[i].role === 'script')) {
+        const before = base && old.find((file) => file.at === base.app);
+        app = before ? own.find((file) => replaces(file, before)) || before
+          : topsOf(own.filter((file) => file.role === 'script' && !file.isPart && isForPreview(file) && !isTaken(file)))[0];
+        if (app) begins.push(startWith(app));
+      }
+      return { at: page.at, places, loose, begins, app: app && app.at };
+    }
+
+    /* ---- files that a script or a stylesheet imports ---- */
+
+    function findFile(need, by) {
+      const role = roleOfPath(need.path);
+      const last = shortPath(need.path).split('/').pop().replace(ENDINGS[role], '').toLowerCase();
+      const names = need.names.filter((name) => name !== 'default' && name !== '*');
+      const has = (file, name) => file.gives.has(name) || (!file.hasExports && file.declared.has(name));
+      const isGood = (file) => (!need.names.includes('default') || file.hasMain || !file.hasExports || names.length > 0) &&
+        names.every((name) => has(file, name) || file.main === name || file.gives.has('*'));
+      const says = (file) => Array.from(file.words).some((word) => word.toLowerCase() === last);
+      // Whether another import already asks for this file by its name
+      const isAsked = (file) => file.name && own.some((other) => (other.needs || []).some((one) => one.path !== need.path && pathMatch(one.path, file.name)));
+
+      for (const pool of [own, beside, old, before]) {
+        const named = byName(pool, need.path, role, by);
+        // Styles from an older answer have to be about this, too.
+        if (named && (role === 'script' ? isGood(named) && !named.hasGaps : role !== 'style' || pool !== before || suits(named, by.words))) return named;
+        if (role === 'script') {
+          const others = pool.filter((file) => file.role === role && file.at !== by.at && !isAsked(file));
+          const main = others.find((file) => file.main && (file.main.toLowerCase() === last || file.main === need.as));
+          if (main) return main;
+          // One that has the right names, best if it says its own, like a circle.js with "circle" in it
+          const [able] = others.filter((file) => names.length && names.every((name) => has(file, name)))
+            .sort((a, b) => says(b) - says(a) || used.has(a.at) - used.has(b.at) || a.at - b.at);
+          if (able) return able;
+        } else if (pool !== before) {
+          // The one with the most in common, or else the next one in the chat
+          const fit = (file) => (file.names ? share(file.names, by.words) : 0);
+          const [free] = pool.filter((file) => file.role === role && !file.name && file.at !== by.at && !used.has(file.at))
+            .sort((a, b) => a.isPart - b.isPart || fit(b) - fit(a) || (b.at > by.at) - (a.at > by.at) || a.at - b.at);
+          if (free) return free;
+        }
+      }
+      return byName([...own, ...beside, ...old, ...(role === 'style' ? [] : before)], need.path, role, by) ||
+        [...own, ...beside].find((file) => file.role === role && role === 'script' && file.at !== by.at && !names.length && file.hasExports && !file.main && !isAsked(file) && says(file));
+    }
+
+    function connect(file, need, target) {
+      const path = shortPath(need.path);
+      const ending = target.isReact && target.lang === 'js' ? 'jsx' : target.lang;
+      use(target, target.role !== 'script' || ENDINGS.script.test(path) ? path : `${path}.${ending}`);
+      links[file.at][need.path] = target.at;
+      if (target.role === 'script') follow(target);
+      if (target.role === 'style' && !styles.includes(target.at)) styles.push(target.at);
+    }
+
+    function follow(file) {
+      if (links[file.at]) return;
+      links[file.at] = {};
+      const open = [];
+      for (const need of file.needs) {
+        // Some setups allow "components/Board" without the "./".
+        const isPath = need.local || (/^[^@].*\//.test(need.path) && byName(own, need.path, roleOfPath(need.path), file));
+        if (!isPath || need.fetched) continue;
+        const target = findFile(need, file);
+        if (target) connect(file, need, target);
+        else if (!need.typeOnly) open.push(need);
+      }
+      // One import without a file, and one file without an import: they belong together.
+      if (open.length === 1 && roleOfPath(open[0].path) === 'script') {
+        const isNeeded = (other) => own.some((third) => third.needs && third !== other && third.needs.some((need) => need.local && findFile(need, third)?.at === other.at));
+        const free = own.filter((other) => other.role === 'script' && !other.isPart && !other.name && other.hasExports && other !== file && !used.has(other.at) && !isNeeded(other));
+        if (free.length === 1) return connect(file, open[0], free[0]);
+      }
+      missing.push(...open.map(({ path }) => ({ path, by: file.at })));
+    }
+
+    function startWith(file) {
+      use(file, `${file.main || (file.isReact ? 'App' : 'main')}.${file.isReact && file.lang === 'js' ? 'jsx' : file.lang}`);
+      follow(file);
+      return file.at;
+    }
+
+    const done = pages.map(fillPage);
+    if (start) {
+      startWith(start);
+      // Styles that nothing imports: the ones every project has, and if there are no others, all that suit it
+      const isModule = (file) => /\.module\.\w+$/.test(file.name);
+      const isBase = (file) => /(?:^|\/)(?:index|main|app|globals?|styles?|base|reset)\.\w+$/i.test(file.name);
+      const words = joined(...Array.from(used.values(), (file) => file.words));
+      const isEnough = /<style\b/.test(start.code) || styles.some((at) => !isModule(used.get(at)));
+      const extra = own.filter((file) => file.role === 'style' && !file.isPart && !used.has(file.at) && !isTaken(file) && !isModule(file) && (isBase(file) || (!isEnough && suits(file, words))));
+      const older = own.includes(start) && /<style\b/.test(start.code) ? [] : olderFor('(style)');
+      styles.unshift(...place('(style)', renew(older, extra, words), 'style.css'));
+    }
+
+    const fetched = {}; // data that scripts load while they run
+    for (const file of [...used.values()]) {
+      for (const need of (file.needs || []).filter((one) => one.fetched)) {
+        const target = findFile(need, file);
+        if (target) fetched[need.path] = use(target, shortPath(need.path));
+      }
+    }
+
+    const all = [...used.values()];
+    const isIndex = ({ at }) => /(?:^|\/)index\.\w+$/i.test(used.get(at).name);
+    return {
+      files: all.filter((file) => !file.isInline).sort((a, b) => a.at - b.at),
+      inline: all.filter((file) => file.isInline),
+      pages: done.sort((a, b) => isIndex(b) - isIndex(a)),
+      start: start ? start.at : undefined,
+      app: done.map((page) => page.app).find((at) => at !== undefined),
+      links, styles, uses, fetched,
+      missing: missing.filter(({ by }) => !done.some((page) => page.at === by && page.app !== undefined)),
+      answer: own[0].answer,
+      newest: Math.max(...own.map((file) => file.at).filter((at) => used.has(at)), -1),
+    };
+  }
+
+  /* -------------------------------------------------- messages */
+
   // A message to paste back to Venice: the error, and the lines of code it points at.
-  function errorReport({ title, lang, code }, errors) {
-    const lines = code.split('\n');
+  function errorReport({ title, lang, code, files }, errors) {
     // What stopped the code says more than what it logged on the way.
     const error = errors.find((text) => /^(?:Uncaught|Unhandled|Syntax error|\w*Error:)/.test(text)) || errors[0];
-    const place = /\bline (\d+)|\((\d+):\d+\)/.exec(error);
-    const line = place ? Number(place[1] || place[2]) : 0;
-    const parts = [`I ran your code "${title}" (${lang}, ${lines.length} lines) and got this error:`, `\`\`\`\n${error}\n\`\`\``];
-    if (line >= 1 && line <= lines.length) {
+    const place = /\bline (\d+)(?: of (.+))?|\((\d+):\d+\)/.exec(error);
+    const line = place ? Number(place[1] || place[3]) : 0;
+    const name = files ? (/^Syntax error in (.+?): /.exec(error) || [])[1] || (place && place[2]) : '';
+    const file = files && files.find((one) => fullName(one) === name);
+    const lines = (file ? file.code : files ? '' : code).split('\n');
+    const what = files ? `your project "${title}" (${files.map(fullName).join(', ')})` : `your code "${title}" (${lang}, ${lines.length} lines)`;
+    const parts = [`I ran ${what} and got this error:`, `\`\`\`\n${error}\n\`\`\``];
+    if (line >= 1 && line <= lines.length && (file || !files)) {
       const from = Math.max(1, line - 3);
       const to = Math.min(lines.length, line + 2);
       const around = lines.slice(from - 1, to).map((text, i) => {
@@ -381,10 +1068,31 @@
         return `${number === line ? '>' : ' '} ${String(number).padStart(String(to).length)} | ${text.slice(0, 200)}`.trimEnd();
       });
       const hint = /^(?:Uncaught )?Syntax ?error/i.test(error) ? ', but the mistake can be just before it' : '';
-      parts.push(`It points at line ${line}${hint}:`, `\`\`\`\n${around.join('\n')}\n\`\`\``);
+      parts.push(`It points at line ${line}${file ? ` of ${name}` : ''}${hint}:`, `\`\`\`\n${around.join('\n')}\n\`\`\``);
     }
-    parts.push('Please fix it and send me the complete code again.');
+    // With its name above it, a file that comes back alone finds its place in the project again.
+    parts.push(files
+      ? 'Please fix it. Send me every file you change again, complete and with its file name above the code.'
+      : 'Please fix it and send me the complete code again.');
     return parts.join('\n\n');
+  }
+
+  const fullName = ({ name, note }) => (note ? `${name} (${note})` : name);
+
+  // All files of a project as text, in the form that chats understand
+  const projectText = (files) => files.map((file) => {
+    const fence = '`'.repeat(Math.max(3, ...(file.code.match(/`{3,}/g) || []).map((marks) => marks.length + 1)));
+    return `${fullName(file)}\n${fence}${file.lang}\n${file.code}\n${fence}`;
+  }).join('\n\n');
+
+  // How the list names a project: by its page, by a heading in its scripts, or by its main file
+  function projectTitle({ files, pages, start }) {
+    const entry = files.find(({ at }) => at === (pages.length ? pages[0].at : start));
+    const isTelling = (title) => title && !/[=;(){}<>"'`]|^(?:document|index|untitled.*|react app|vite\b.*|webpack\b.*|my app|app|main|import .*)$|\.\w{2,4}$/i.test(title);
+    const headings = files.map(({ code }) => ((/<h[12]\b[^>]*>\s*([^<{}]{3,60})/i.exec(code) || [])[1] || '').replace(/\s+/g, ' ').replace(/[\s,:–-]+$/, ''));
+    // A page without a title or headings: the first words on it
+    const text = pages.length ? entry.code.replace(/<!--[^]*?-->|<(script|style|title)\b[^]*?<\/\1\s*>/gi, '').replace(/<[^>]*>/g, '\n').split('\n').map((line) => line.trim()).find((line) => /[^\W\d]{2}/.test(line)) : '';
+    return [entry.title, ...headings, (text || '').slice(0, 40)].find(isTelling) || entry.main || (files.some(({ main }) => main === 'App') ? 'App' : entry.name);
   }
 
   function looksTailwind(code) {
@@ -401,6 +1109,17 @@
   // Venice's page. buildDoc() copies their source into the document, so they can only use
   // each other and the frame's own globals. Keep closing script tags and HTML comment
   // openers out of them.
+
+  // Where something went wrong, if that's in the code being previewed: "line 3", or in a project
+  // "line 3 of app.js". A page with its files put in keeps a list of which line came from where.
+  function placeOf(source, line) {
+    const { names = [], lines = [] } = window.__vcsFiles || {};
+    const snippet = /\bsnippet(\d*)\.\w+$/.exec(source);
+    if (snippet) return `line ${line}${names[snippet[1]] ? ` of ${names[snippet[1]]}` : ''}`;
+    if (!/^about:srcdoc$/.test(source)) return '';
+    const part = lines.find(([from, to]) => line >= from && line <= to);
+    return part ? `line ${line - part[0] + part[3]} of ${names[part[2]]}` : `line ${line}`;
+  }
 
   // Text for one console call, much as Node would print it.
   function formatLog(args) {
@@ -423,9 +1142,10 @@
       const places = [];
       for (const line of String(error.stack || '').split('\n')) {
         const frame = /^\s*(?:at (?:async )?(?:(.+?) \()?|(.*?)@)(.*?):(\d+):\d+\)?$/.exec(line);
-        if (!frame || !/(?:^about:srcdoc|\bsnippet\.\w+)$/.test(frame[3])) continue;
-        const name = (frame[1] || frame[2] || '').replace(/^async\*/, '').replace(/<$/, '').split('/').pop();
-        places.push(`\n    at ${name ? `${name}, ` : ''}line ${frame[4]}`);
+        const place = frame && placeOf(frame[3], Number(frame[4]));
+        if (!place) continue;
+        const name = (frame[1] || frame[2] || '').replace(/^async\*/, '').replace(/<$/, '').split('/').pop().replace(/^_default$/, '');
+        places.push(`\n    at ${name ? `${name}, ` : ''}${place}`);
         if (!name || places.length === 4) break;
       }
       return `${error.name || 'Error'}: ${error.message}${places.join('')}`;
@@ -520,8 +1240,8 @@
     }
     const text = `Uncaught ${formatLog([event.error])}`;
     // Syntax errors carry no stack, only the event says where they are.
-    const placed = /\n {4}at .*line \d+/.test(text) || !/(?:^about:srcdoc|\bsnippet\.\w+)$/.test(event.filename);
-    return placed ? text : `${text}\n    at line ${event.lineno}`;
+    const place = /\n {4}at .*line \d+/.test(text) ? '' : placeOf(event.filename, event.lineno);
+    return place ? `${text}\n    at ${place}` : text;
   }
 
   // Sends everything printed to the console to print(level, text).
@@ -676,9 +1396,9 @@
     };
   }
 
-  // The snippet, as sourceTag() stored it.
-  function readSource() {
-    return document.getElementById('__vcs_source').textContent.replace(/^\n/, '').replace(/<\\(?=\/script|!--)/gi, '<');
+  // The snippet, or one file of a project, as sourceTag() stored it.
+  function readSource(id = '') {
+    return document.getElementById(`__vcs_source${id}`).textContent.replace(/^\n/, '').replace(/<\\(?=\/script|!--)/gi, '<');
   }
 
   // Runs the snippet through a script element: no eval, and line numbers match the code.
@@ -817,9 +1537,15 @@
     });
   }
 
-  /* -------------------------------------------------- React runner */
+  /* -------------------------------------------------- module runner */
 
-  function reactRunner(source, lang, addBrakes) {
+  // Runs inside the preview frame: compiles a React snippet or the scripts of a project, links
+  // them to each other and starts them.
+  //   files   [{ id, name, lang, role, links }]: links says which file an import leads to
+  //   start   the ids of the scripts to start with
+  //   react   whether they use React
+  //   hasPage whether the project brings its own HTML
+  function moduleRunner({ files, start, react, hasPage }, readSource, addBrakes) {
     // React's production build reports mistakes by number. These are the common ones.
     const REACT_ERRORS = {
       31: 'Objects are not valid as a React child (found: %s). If you meant to render a collection of children, use an array instead.',
@@ -836,13 +1562,16 @@
     };
 
     const SYNTAX_ERROR = "This code has a syntax error, so it can't run";
+    const isProject = files.length > 1 || hasPage;
+    const what = isProject ? 'project' : 'snippet';
+    const byId = Object.fromEntries(files.map((file) => [file.id, file]));
 
     function showProblem(title, detail) {
       if (document.getElementById('__vcs_problem')) return;
       const box = document.createElement('div');
       box.id = '__vcs_problem';
       box.setAttribute('role', 'alert');
-      box.style.cssText = 'margin:16px;padding:12px 14px;border:1px solid #fca5a5;border-radius:8px;background:#fef2f2;color:#7f1d1d;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif';
+      box.style.cssText = 'margin:16px;padding:12px 14px;border:1px solid #fca5a5;border-radius:8px;background:#fef2f2;color:#7f1d1d;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;text-align:left';
       const heading = document.createElement('strong');
       heading.textContent = title;
       const body = document.createElement('pre');
@@ -859,87 +1588,163 @@
         const details = new URLSearchParams(known[2] || '').getAll('args[]');
         text = REACT_ERRORS[known[1]].replace(/%s/g, () => details.shift() || '');
       }
-      const line = /snippet\.jsx:(\d+)/.exec((error && error.stack) || '');
-      return line ? `${text}\n(line ${line[1]})` : text;
+      const place = /\bsnippet(\d*)\.jsx:(\d+)/.exec((error && error.stack) || '');
+      if (!place) return text;
+      return `${text}\n(line ${place[2]}${isProject ? ` of ${byId[place[1]].name}` : ''})`;
     }
 
     function showCrash(error, hint) {
-      if (error && error.vcsMissing) showProblem("This snippet can't run in a preview", explain(error));
+      if (error && error.vcsMissing) showProblem(`This ${what} can't run in a preview`, explain(error));
       else showProblem('This code hit an error while running', explain(error) + (hint || ''));
     }
 
-    if (!window.React || !window.ReactDOM || !window.Babel) {
-      const reason = 'React or Babel could not be downloaded from unpkg.com. Check your connection, or whether an ad blocker is blocking that site.';
+    const { React, ReactDOM, Babel } = window;
+    if (!Babel || (react && !(React && ReactDOM))) {
+      const reason = `${react ? 'React or Babel' : 'Babel'} could not be downloaded from unpkg.com. Check your connection, or whether an ad blocker is blocking that site.`;
       showProblem("This preview couldn't load", reason);
       console.warn(reason); // not an error, because the code can't help it
       return;
     }
 
-    /* ---- draw errors in the preview instead of leaving it blank ---- */
+    /* ---- draw React's errors in the preview instead of leaving it blank ---- */
 
     let mounted = false;
     let missingProps = false;
 
-    class Guard extends React.Component {
-      constructor(props) {
-        super(props);
-        this.state = { failed: false };
+    if (react) {
+      class Guard extends React.Component {
+        constructor(props) {
+          super(props);
+          this.state = { failed: false };
+        }
+        static getDerivedStateFromError() {
+          return { failed: true };
+        }
+        componentDidCatch(error) {
+          showCrash(error, missingProps && '\n\nThis component expects props, and the preview shows it without any.');
+        }
+        render() {
+          return this.state.failed ? null : this.props.children;
+        }
       }
-      static getDerivedStateFromError() {
-        return { failed: true };
-      }
-      componentDidCatch(error) {
-        showCrash(error, missingProps && '\n\nThis component expects props, and the preview shows it without any.');
-      }
-      render() {
-        return this.state.failed ? null : this.props.children;
-      }
+
+      const guard = (node) => React.createElement(Guard, null, node);
+      const { createRoot, render } = ReactDOM;
+      ReactDOM.createRoot = (...args) => {
+        mounted = true;
+        const root = createRoot(...args);
+        const draw = root.render.bind(root);
+        root.render = (node) => draw(guard(node));
+        return root;
+      };
+      ReactDOM.render = (node, ...rest) => {
+        mounted = true;
+        return render(guard(node), ...rest);
+      };
+
+      // Newer code relies on a few things from React 19: <Theme value="dark"> without .Provider,
+      // components that get their ref like any other prop, and use(), which reads a context or
+      // waits for a promise.
+      const { createElement } = React;
+      const isContext = (type) => Boolean(type) && type.$$typeof === Symbol.for('react.context');
+      const withRef = new WeakMap();
+      const adapt = (type, props) => {
+        if (isContext(type) && 'value' in props) return type.Provider;
+        if (typeof type !== 'function' || !props.ref || (type.prototype && type.prototype.isReactComponent)) return type;
+        if (!withRef.has(type)) withRef.set(type, React.forwardRef((given, ref) => type({ ...given, ref })));
+        return withRef.get(type);
+      };
+      React.createElement = (type, props, ...children) => createElement(props ? adapt(type, props) : type, props, ...children);
+      React.use = React.use || ((source) => {
+        if (isContext(source)) return React.useContext(source);
+        if (!source.status) {
+          source.status = 'pending';
+          source.then((value) => Object.assign(source, { status: 'fulfilled', value }), (reason) => Object.assign(source, { status: 'rejected', reason }));
+        }
+        if (source.status === 'fulfilled') return source.value;
+        throw source.status === 'rejected' ? source.reason : source;
+      });
     }
 
-    const guard = (node) => React.createElement(Guard, null, node);
-    const { createRoot, render } = ReactDOM;
-    ReactDOM.createRoot = (...args) => {
-      mounted = true;
-      const root = createRoot(...args);
-      const draw = root.render.bind(root);
-      root.render = (node) => draw(guard(node));
-      return root;
-    };
-    ReactDOM.render = (node, ...rest) => {
-      mounted = true;
-      return render(guard(node), ...rest);
-    };
+    /* ---- what imports lead to ---- */
 
-    /* ---- imports and exports ---- */
+    const modules = {}; // the compiled scripts, by id
+    const pending = new Set(); // those whose turn is still to come
+    let outside = {}; // modules that the browser loaded from the internet
 
-    // Stands in for something the preview doesn't have. Harmless unless the snippet uses it.
+    // Stands in for something the preview doesn't have. Harmless unless the code uses it.
     function unavailable(message) {
       const stop = () => { throw Object.assign(new Error(message), { vcsMissing: true }); };
       return new Proxy(function () {}, { get: stop, apply: stop, construct: stop });
     }
 
-    function load(from, name) {
-      const lib = { react: React, 'react-dom': ReactDOM, 'react-dom/client': ReactDOM }[from];
-      if (lib) {
-        if (name === 'default' || name === '*') return lib;
-        if (name in lib) return lib[name];
-        return unavailable(`This snippet needs "${name}", which isn't in React ${React.version}, the version previews use.`);
+    const asModule = (value, names) => ({ ...names, __esModule: true, default: value });
+
+    // What a script gets for an import. "wants" are the names it asks for.
+    function load(from, by) {
+      const wants = by.wants[from] || [];
+      if (from in by.links) return loadFile(byId[by.links[from]], wants, by);
+
+      const library = react && { react: React, 'react-dom': ReactDOM, 'react-dom/client': ReactDOM }[from];
+      if (library) {
+        const given = asModule(library, library);
+        wants.filter((name) => name !== '*' && !(name in given)).forEach((name) => {
+          given[name] = unavailable(`This ${what} needs "${name}", which isn't in React ${React.version}, the version previews use.`);
+        });
+        return given;
       }
-      if (/\.(?:css|scss|sass|less)$/.test(from)) return {};
-      if (/\.(?:svg|png|jpe?g|gif|webp|avif)$/.test(from)) return '';
-      if (/^(?:\.|@\/|~\/)/.test(from)) {
-        return unavailable(`This snippet needs "${from}", which is in another file. A preview can only run one file.`);
-      }
-      return unavailable(`This snippet needs the "${from}" package, which previews can't load.`);
+      if (outside[from]) return asModule(outside[from].default, outside[from]);
+      if (/\.(?:css|s[ac]ss|less)$/.test(from)) return asModule({});
+      if (/\.(?:svg|png|jpe?g|gif|webp|avif)$/.test(from)) return asModule('');
+      if (/\/(?:reportWebVitals|serviceWorker\w*)$/.test(from)) return asModule(() => {}); // extras of Create React App
+
+      const message = /^(?:\.|\/|[@~]\/)/.test(from)
+        ? `This ${what} needs "${from}", and no code block in this chat fits that name.`
+        : `This ${what} needs the "${from}" package, which previews can't load.`;
+      return new Proxy({}, { get: (_, name) => (name === '__esModule' ? true : unavailable(message)) });
     }
 
-    let mountsItself = false;
-    let fallback = null;
+    function loadFile(file, wants, by) {
+      if (file.role === 'style') return asModule(file.classes || {}, file.classes);
+      if (file.role === 'image') return asModule(`data:image/svg+xml,${encodeURIComponent(readSource(file.id))}`);
+      if (file.role === 'data') {
+        let value;
+        try { value = JSON.parse(readSource(file.id)); } catch (error) { throw new Error(`${file.name} isn't valid JSON: ${error.message}`); }
+        return asModule(value, Array.isArray(value) ? {} : value);
+      }
+      const module = modules[file.id];
+      if (!pending.has(module)) run(module); // in a circle of imports, its turn comes later
+      const given = module.exports;
+      if (given.__esModule && module.isDone) wants.filter((name) => name !== '*' && !(name in given)).forEach((name) => offerInstead(name, given, file, by));
+      return given;
+    }
 
-    // Babel plugin: turns module syntax into plain code, since a preview has no modules.
-    function adaptModules({ types: t }) {
+    // Models mix up "import Board" and "import { Board }". If it's clear what was meant, use that
+    // and mention it. Otherwise say what's wrong when the code gets there.
+    function offerInstead(name, given, file, by) {
+      const names = Object.keys(given).filter((key) => key !== 'default');
+      const main = given.default;
+      let other = '';
+      if (name === 'default') other = names.find((key) => file.name.replace(/^.*\//, '').startsWith(`${key}.`)) || (names.length === 1 ? names[0] : '');
+      else if (main && (main.name === name || (main.type && main.type.name === name))) other = 'default';
+      const says = (key) => (key === 'default' ? 'a default export' : `"${key}"`);
+      let isSaid = false;
+      Object.defineProperty(given, name, {
+        configurable: true,
+        get() {
+          if (!other) throw new Error(`${by.name} asks ${file.name} for ${says(name)}, but that file doesn't export it.`);
+          if (!isSaid) console.warn(`${by.name} asks ${file.name} for ${says(name)}, but that file has ${says(other)}. The preview uses that instead.`);
+          isSaid = true;
+          return given[other];
+        },
+      });
+    }
+
+    /* ---- compile ---- */
+
+    // Babel plugin for what its own module plugin doesn't do. Notes in "info" what it finds.
+    const adaptModule = (file, info) => ({ types: t }) => {
       const api = (name) => t.memberExpression(t.identifier('__vcs'), t.identifier(name));
-      const setMain = (value) => t.expressionStatement(t.assignmentExpression('=', api('main'), value));
       const nameOf = (node) => (node.type === 'StringLiteral' ? node.value : node.name);
 
       const isComponentValue = (path) =>
@@ -962,11 +1767,11 @@
           if (!id || !/^[A-Z]/.test(id.name) || !(id.name === 'App' || drawsSomething(path))) return;
           const binding = program.scope.getBinding(id.name);
           const refs = binding ? binding.referencePaths : [];
-          const outside = refs.filter((ref) => !ref.findParent((p) => p === path));
+          const outer = refs.filter((ref) => !ref.findParent((p) => p === path));
           found.push({
             name: id.name,
-            exported: exported || outside.some((ref) => ref.parentPath.isExportSpecifier()),
-            used: outside.some((ref) => {
+            exported: exported || outer.some((ref) => ref.parentPath.isExportSpecifier()),
+            used: outer.some((ref) => {
               const parent = ref.parentPath;
               const isLabel = parent.isMemberExpression() && parent.parentPath.isAssignmentExpression({ left: parent.node });
               return !isLabel && !parent.isExportSpecifier();
@@ -988,13 +1793,19 @@
         return best ? best.name : null;
       }
 
+      const isOutermost = (path) => !path.getFunctionParent();
+
       return {
         visitor: {
           Program(path) {
-            mountsItself = false;
-            fallback = pickFallback(path);
-            // Markup written on its own, with no component around it
+            Object.assign(info, { wants: {}, mounts: false, waits: false, fallback: pickFallback(path) });
             path.get('body').forEach((statement) => {
+              const { source, specifiers = [] } = statement.node;
+              if (source) {
+                const names = specifiers.map((s) => (t.isImportSpecifier(s) ? nameOf(s.imported) : t.isExportSpecifier(s) ? nameOf(s.local) : t.isImportDefaultSpecifier(s) ? 'default' : '*'));
+                info.wants[source.value] = [...(info.wants[source.value] || []), ...names];
+              }
+              // Markup written on its own, with no component around it
               if (!statement.isExpressionStatement()) return;
               const value = statement.get('expression');
               if (value.isJSXElement() || value.isJSXFragment()) {
@@ -1006,54 +1817,43 @@
             const callee = path.node.callee;
             const name = callee.type === 'MemberExpression' ? callee.property.name : callee.name;
             if (name === 'createRoot' || name === 'hydrateRoot' ||
-              (name === 'render' && callee.object && callee.object.name === 'ReactDOM')) mountsItself = true;
+              (name === 'render' && callee.object && callee.object.name === 'ReactDOM')) info.mounts = true;
+            // import('./Late') leads to a file of the project too
+            const [from] = path.node.arguments;
+            if (callee.type === 'Import' && t.isStringLiteral(from) && from.value in file.links) path.get('callee').replaceWith(api('later'));
           },
-          ImportDeclaration(path) {
-            const { source: from, specifiers, importKind } = path.node;
-            const wanted = specifiers.filter((s) => importKind !== 'type' && s.importKind !== 'type');
-            if (!wanted.length) return path.remove();
-            path.replaceWithMultiple(wanted.map((s) => {
-              const name = t.isImportSpecifier(s) ? nameOf(s.imported) : t.isImportDefaultSpecifier(s) ? 'default' : '*';
-              const value = t.callExpression(api('load'), [t.stringLiteral(from.value), t.stringLiteral(name)]);
-              return t.variableDeclaration('const', [t.variableDeclarator(t.identifier(s.local.name), value)]);
-            }));
+          MetaProperty(path) {
+            if (path.node.meta.name === 'import') path.replaceWith(api('meta'));
           },
-          ExportDefaultDeclaration(path) {
-            const value = path.node.declaration;
-            if (t.isDeclaration(value) && value.id) path.replaceWithMultiple([value, setMain(t.identifier(value.id.name))]);
-            else path.replaceWith(setMain(t.isDeclaration(value) ? t.toExpression(value) : value));
+          AwaitExpression(path) {
+            if (isOutermost(path)) info.waits = true;
           },
-          ExportNamedDeclaration(path) {
-            const { declaration, source: from, specifiers } = path.node;
-            if (declaration) return path.replaceWith(declaration);
-            const main = !from && specifiers.find((s) => nameOf(s.exported) === 'default');
-            if (main) path.replaceWith(setMain(t.identifier(main.local.name)));
-            else path.remove();
-          },
-          ExportAllDeclaration(path) {
-            path.remove();
+          ForOfStatement(path) {
+            if (path.node.await && isOutermost(path)) info.waits = true;
           },
         },
       };
-    }
+    };
 
-    /* ---- compile ---- */
-
-    function compile() {
+    function compile(file) {
       const where = (error) => (error.loc ? error.loc.line * 10000 + error.loc.column : 0);
+      const source = readSource(file.id);
       let furthest = null;
-      // Models often put TypeScript in blocks labelled jsx, so fall back to it when plain JSX won't parse.
-      for (const dialect of lang === 'tsx' ? ['typescript'] : [null, 'typescript', 'flow']) {
+      // Models often put TypeScript in blocks labelled jsx, so fall back to it when plain JSX won't
+      // parse. In a .ts file, <T> isn't a tag.
+      for (const dialect of { tsx: ['tsx'], ts: ['ts', 'tsx'] }[file.lang] || [null, 'tsx', 'flow']) {
         const presets = [['react', { runtime: 'classic' }]]; // Babel applies presets last to first
-        if (dialect === 'typescript') presets.push(['typescript', { isTSX: true, allExtensions: true, allowDeclareFields: true }]);
+        if (/^ts/.test(dialect)) presets.push(['typescript', { isTSX: dialect === 'tsx', allExtensions: true, allowDeclareFields: true }]);
         if (dialect === 'flow') presets.push('flow');
+        const info = {};
         try {
-          return Babel.transform(source, {
-            filename: dialect === 'typescript' ? 'snippet.tsx' : 'snippet.jsx',
-            plugins: [adaptModules],
-            presets,
-            retainLines: true, // keeps line numbers in errors matching the snippet
-          }).code;
+          const { code } = Babel.transform(source, {
+            filename: `snippet.${dialect || 'jsx'}`,
+            plugins: [adaptModule(file, info), ['transform-modules-commonjs', { strictMode: false, allowTopLevelThis: true }]],
+            presets: dialect === 'ts' ? presets.slice(1) : presets,
+            retainLines: true, // keeps line numbers in errors matching the code
+          });
+          return { ...file, ...info, code: addBrakes ? addBrakes(code) : code, exports: {} };
         } catch (error) {
           if (!furthest || where(error) > where(furthest)) furthest = error;
         }
@@ -1061,66 +1861,118 @@
       throw furthest;
     }
 
-    let code;
-    try {
-      code = addBrakes ? addBrakes(compile()) : compile();
-    } catch (error) {
-      const reason = String(error.message).replace(/^\/?snippet\.[jt]sx: /, '');
-      showProblem(SYNTAX_ERROR, reason);
-      console.error('Syntax error: ' + reason.split('\n')[0]);
-      return;
+    const scripts = files.filter((file) => file.role === 'script');
+    for (const file of scripts) {
+      try {
+        modules[file.id] = compile(file);
+      } catch (error) {
+        const reason = String(error.message).replace(/^\/?snippet\.[jt]sx?: /, '');
+        showProblem(SYNTAX_ERROR, isProject ? `${file.name}: ${reason}` : reason);
+        console.error(`Syntax error${isProject ? ` in ${file.name}` : ''}: ${reason.split('\n')[0]}`);
+        return;
+      }
+    }
+
+    // Snippets often use hooks without importing them. These are parameters of an outer function,
+    // so code that does declare its own useState or React still works.
+    const hooks = react ? Object.keys(React).filter((name) => /^[A-Za-z]+$/.test(name) && name !== 'version') : [];
+    window.__vcsDefine = (id, body) => { modules[id].body = body; };
+
+    // Script elements rather than eval, so previews keep working if Venice ever blocks eval.
+    for (const file of scripts) {
+      const module = modules[file.id];
+      const script = document.createElement('script');
+      script.text = `__vcsDefine(${JSON.stringify(String(file.id))},function(__vcs,require,module,exports,process,React,ReactDOM,createRoot,createPortal,${hooks.join(',')}){return (${module.waits ? 'async ' : ''}function(){${module.code}
+;__vcs.fallback=${module.fallback};})()});
+//# sourceURL=snippet${file.id}.jsx`;
+      const onRefused = (event) => {
+        showProblem(SYNTAX_ERROR, (isProject ? `${file.name}: ` : '') + event.message.replace(/^Uncaught SyntaxError: (?:Failed to execute .*?: )?/, ''));
+      };
+      window.addEventListener('error', onRefused);
+      document.body.append(script);
+      window.removeEventListener('error', onRefused);
+      if (!module.body) return;
     }
 
     /* ---- run ---- */
 
-    // Snippets often use hooks without importing them. These are parameters of an outer
-    // function, so a snippet that does declare its own useState or React still works.
-    const names = Object.keys(React).filter((name) => /^[A-Za-z]+$/.test(name) && name !== 'version');
-    const vcs = { load, main: null, fallback: null, markup: [] };
-    let started = false;
-    let finished = false;
-    window.__vcsRun = (snippet) => {
-      started = true;
-      try {
-        snippet(vcs, React, ReactDOM, ReactDOM.createRoot, ReactDOM.createPortal, ...names.map((name) => React[name]));
-        finished = true;
-      } catch (error) {
-        showCrash(error);
-        console.error(error);
-      }
-    };
-    // A script element rather than eval, so previews keep working if Venice ever blocks eval.
-    const script = document.createElement('script');
-    script.text = `__vcsRun(function(__vcs,React,ReactDOM,createRoot,createPortal,${names.join(',')}){(function(){${code}
-;__vcs.fallback=${fallback};})()});
-//# sourceURL=snippet.jsx`;
-    const onRefused = (event) => {
-      if (!started) showProblem(SYNTAX_ERROR, event.message.replace(/^Uncaught SyntaxError: (?:Failed to execute .*?: )?/, ''));
-    };
-    window.addEventListener('error', onRefused);
-    document.body.append(script);
-    window.removeEventListener('error', onRefused);
-    if (!finished || mounted || mountsItself) return;
-
-    const isComponent = (value) => typeof value === 'function' || Boolean(value && value.$$typeof && !React.isValidElement(value));
-    const main = isComponent(vcs.main) || React.isValidElement(vcs.main) ? vcs.main : null;
-    let view = null;
-    if (!main && fallback !== 'App' && vcs.markup.length) {
-      view = React.createElement(React.Fragment, null, ...vcs.markup);
-    } else if (React.isValidElement(main)) {
-      view = main;
-    } else if (main || vcs.fallback) {
-      const component = main || vcs.fallback;
-      missingProps = typeof component === 'function' && component.length > 0;
-      view = React.createElement(component);
+    function run(module) {
+      if (module.vcs) return module.result;
+      module.vcs = {
+        markup: [],
+        fallback: null,
+        later: (from) => Promise.resolve().then(() => load(from, module)),
+        meta: { url: location.href, env: { MODE: 'development', DEV: true, PROD: false, SSR: false, BASE_URL: '/' } },
+      };
+      const environment = window.process || { env: { NODE_ENV: 'development' } };
+      module.result = module.body(module.vcs, (from) => load(from, module), module, module.exports, environment,
+        React, ReactDOM, react && ReactDOM.createRoot, react && ReactDOM.createPortal, ...hooks.map((name) => React[name]));
+      module.isDone = true;
+      return module.result;
     }
-    if (view) ReactDOM.createRoot(document.getElementById('root')).render(view);
-    else showProblem('Nothing to show', "This snippet ran, but it doesn't contain a component to display.");
+
+    function fail(error) {
+      if (react || (error && error.vcsMissing)) showCrash(error);
+      console.error(error);
+    }
+
+    // Every script comes after the ones it imports, as in a browser.
+    function inOrder(ids, seen = new Set()) {
+      return ids.flatMap((id) => {
+        if (seen.has(id) || !modules[id]) return [];
+        seen.add(id);
+        const { wants, links } = modules[id];
+        return [...inOrder(Object.keys(wants).filter((from) => from in links).map((from) => links[from]), seen), modules[id]];
+      });
+    }
+
+    function runAll([module, ...rest]) {
+      if (!module) return finish();
+      pending.delete(module);
+      try {
+        const result = run(module);
+        if (module.waits) return result.then(() => runAll(rest)).catch(fail);
+      } catch (error) {
+        return fail(error);
+      }
+      return runAll(rest);
+    }
+
+    // Shows the component, if the code doesn't do that itself
+    function finish() {
+      if (!react || mounted || scripts.some((file) => modules[file.id].mounts)) return;
+      const { exports, vcs } = modules[start[start.length - 1]];
+      const isComponent = (value) => typeof value === 'function' || Boolean(value && value.$$typeof && !React.isValidElement(value));
+      const given = exports.__esModule ? exports.default : exports;
+      const main = isComponent(given) || React.isValidElement(given) ? given : null;
+      let view = null;
+      if (!main && !(vcs.fallback && vcs.fallback.name === 'App') && vcs.markup.length) {
+        view = React.createElement(React.Fragment, null, ...vcs.markup);
+      } else if (React.isValidElement(main)) {
+        view = main;
+      } else if (main || vcs.fallback) {
+        const component = main || vcs.fallback;
+        missingProps = typeof component === 'function' && component.length > 0;
+        view = React.createElement(component);
+      }
+      if (view) {
+        const box = document.getElementById('root') || document.getElementById('app') || document.body.appendChild(document.createElement('div'));
+        ReactDOM.createRoot(box).render(view);
+      } else if (!hasPage) showProblem('Nothing to show', `This ${what} ran, but it doesn't contain a component to display.`);
+    }
+
+    // Modules from the internet have to be there first. The page loads those and then calls this.
+    window.__vcsStart = (given) => {
+      outside = given;
+      const order = inOrder(start);
+      order.forEach((module) => pending.add(module));
+      runAll(order);
+    };
   }
 
   /* -------------------------------------------------- doc builders */
 
-  const CONSOLE_TOOLS = [formatLog, formatCrash, wrapConsole].join('\n');
+  const CONSOLE_TOOLS = [placeOf, formatLog, formatCrash, wrapConsole].join('\n');
 
   // Its own source is stored as a string, so it takes up a single line and the line numbers
   // of an HTML page stay right. With every "<" escaped, nothing in it can end the tag early.
@@ -1132,18 +1984,44 @@
 
   // Snippets go in as inert text, which keeps them readable in saved files. Only the two
   // sequences that could upset a script tag are escaped, and readSource() undoes that.
-  function sourceTag(code) {
-    return `<script type="text/plain" id="__vcs_source">\n${code.replace(/<(?=\/script|!--)/gi, '<\\')}\n<\/script>`;
+  function sourceTag(code, id = '') {
+    return `<script type="text/plain" id="__vcs_source${id}">\n${code.replace(/<(?=\/script|!--)/gi, '<\\')}\n<\/script>`;
   }
+
+  // Without this, a browser that opens a saved page from the phone's storage guesses, and shows Â© for ©.
+  const charset = (html) => (/<meta\b[^>]*charset/i.test(html) ? '' : '<meta charset="utf-8">');
+
+  const PLAIN_STYLE = '<style>html,body{margin:0}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}</style>';
 
   function frameDoc(head, body, withShim) {
     return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${withShim ? CONSOLE_SHIM : ''}${head}</head><body>${body}</body></html>`;
   }
 
+  // A value for use inside a script tag
+  const inScript = (value) => JSON.stringify(value).replace(/</g, '\\u003c');
+
+  // Everything that a preview with modules needs: their sources, the module runner, and the start
+  function moduleTags({ files, start, react, hasPage }, withShim) {
+    const brakes = withShim ? `(() => {${splitJs}\n${addBrakes}\nreturn addBrakes;})()` : 'null';
+    const facts = { files: files.map(({ id, name, lang, role, links, classes }) => ({ id, name, lang, role, links, classes })), start, react, hasPage };
+    // Modules from the internet can only be loaded by the browser itself.
+    const outside = [...new Set(files.flatMap((file) => file.outside || []))];
+    const load = outside.map((from, i) => `import * as m${i} from ${inScript(from)};\n`).join('');
+    const failed = `console.warn('A module from the internet could not be loaded: ${outside.join(', ')}')`.replace(/"/g, '&quot;');
+    return `${react ? REACT_CDN : ''}${BABEL_CDN}${files.map((file) => sourceTag(file.code, file.id)).join('\n')}
+<script>
+(${moduleRunner})(${inScript(facts)}, ${readSource}, ${brakes});
+${outside.length || hasPage ? '' : 'if (window.__vcsStart) __vcsStart({});\n'}//# sourceURL=venice-sandbox.js
+<\/script>${outside.length || hasPage ? `
+<script type="module"${outside.length ? ` onerror="${failed}"` : ''}>
+${load}if (window.__vcsStart) __vcsStart({ ${outside.map((from, i) => `${inScript(from)}: m${i}`).join(', ')} });
+<\/script>` : ''}`;
+  }
+
   function injectIntoHead(html, extra) {
     if (!extra) return html;
-    if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => m + extra);
-    if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => `${m}<head>${extra}</head>`);
+    if (/<head(?:\s[^>]*)?>/i.test(html)) return html.replace(/<head(?:\s[^>]*)?>/i, (m) => m + extra);
+    if (/<html(?:\s[^>]*)?>/i.test(html)) return html.replace(/<html(?:\s[^>]*)?>/i, (m) => `${m}<head>${extra}</head>`);
     if (/<!doctype[^>]*>/i.test(html)) return html.replace(/<!doctype[^>]*>/i, (m) => `${m}<head>${extra}</head>`);
     return frameDoc(extra, html, false);
   }
@@ -1643,9 +2521,242 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
 </html>`;
   }
 
-  function buildDoc(block, withShim) {
+  // The element that React code wants to draw in, if that's not #root
+  const boxFor = (code) => (/\b(?:createRoot|hydrateRoot|render)\s*\([^;]*?getElementById\s*\(\s*['"]([\w-]+)['"]/.exec(code) || ['', 'root'])[1];
+
+  // Gives the classes of a CSS module names of their own, so that two files can both have a .box
+  function scopeClasses(css, id) {
+    const classes = {};
+    const text = css.replace(/\/\*[^]*?\*\/|[^{};]+(?=\{)/g, (part) => (/^\s*(?:\/\*|@)/.test(part) ? part
+      : part.replace(/:global\(([^)]*)\)|\.(-?[A-Za-z_][\w-]*)/g, (all, free, name) => {
+        if (free !== undefined) return free;
+        classes[name] = `${name}__${id}`;
+        return `.${classes[name]}`;
+      })));
+    return { text, classes };
+  }
+
+  // Runs in the preview: hands scripts the data files of their project when they fetch them.
+  function serveFiles(files) {
+    const { fetch } = window;
+    window.fetch = (address, ...rest) => {
+      const text = files[String(address).replace(/[?#].*$/, '')];
+      return text === undefined ? fetch(address, ...rest) : Promise.resolve(new Response(text));
+    };
+  }
+
+  // Runs in the preview: a link to another page of the project opens that page. The panel does
+  // that, or in a saved file the page itself, which then has the others in it.
+  function followLinks(pages, saved) {
+    const self = document.currentScript.outerHTML;
+    const open = (event, path) => {
+      const page = pages[String(path).replace(/[?#].*$/, '')];
+      if (page === undefined || event.defaultPrevented) return;
+      event.preventDefault();
+      if (saved) location.href = URL.createObjectURL(new Blob([saved[page].replace('<head>', () => `<head>${self}`)], { type: 'text/html;charset=utf-8' }));
+      else parent.postMessage({ __vcs: 1, type: 'page', page }, '*');
+    };
+    window.addEventListener('click', (event) => {
+      const link = event.target.closest && event.target.closest('a[href]');
+      if (link) open(event, link.getAttribute('href'));
+    });
+    window.addEventListener('submit', (event) => open(event, event.target.getAttribute('action')));
+  }
+
+  // A line for the log about files that a page asks for in vain
+  function missingNote(paths) {
+    const names = [...new Set(paths.map(shortPath))];
+    return names.length ? `<script>console.warn(${inScript(`Not in this chat: ${names.join(', ')}. The page runs without ${names.length > 1 ? 'them' : 'it'}.`)})<\/script>` : '';
+  }
+
+  // The scripts of a project for the module runner: those it starts with, and all that they import
+  function modulesOf(project, start, entry) {
+    const all = [...project.files, ...project.inline];
+    const idOf = (at) => all.findIndex((file) => file.at === at);
+    const linksOf = (at) => project.links[at] || {};
+    const chosen = [];
+    const choose = (at) => {
+      if (chosen.includes(at)) return;
+      chosen.push(at);
+      if (all[idOf(at)].role === 'script') Object.values(linksOf(at)).forEach(choose);
+    };
+    start.forEach(choose);
+
+    // Names that the page itself says where to find
+    const mapped = entry && /<script\b[^>]*\btype\s*=\s*["']?importmap[^>]*>([^]*?)<\/script/i.exec(entry.code);
+    let known = [];
+    try { known = Object.keys(JSON.parse(mapped[1]).imports); } catch { /* there are none */ }
+    const isKnown = (path) => known.some((name) => (name.endsWith('/') ? path.startsWith(name) : path === name));
+
+    return chosen.map((at) => {
+      const file = all[idOf(at)];
+      const { name, role, lang, isReact, needs = [] } = file;
+      const id = idOf(at);
+      let { code } = file;
+      if (role === 'script' && !file.hasExports) {
+        // Helpers that an answer shows without exporting them
+        const asked = chosen.flatMap((by) => (all[idOf(by)].needs || []).filter(({ path }) => linksOf(by)[path] === at).flatMap(({ names }) => names));
+        const own = [...new Set(asked)].filter((one) => file.declared.has(one));
+        if (own.length) code += `\nexport { ${own.join(', ')} };`;
+      }
+      return {
+        id, role, code,
+        name: fullName(file),
+        lang: isReact && lang === 'ts' ? 'tsx' : lang,
+        react: isReact,
+        links: Object.fromEntries(Object.entries(linksOf(at)).map(([path, to]) => [path, idOf(to)])),
+        outside: needs.map(({ path }) => path).filter((path) => /^https:\/\//.test(path) || isKnown(path)),
+        ...(/\.module\.\w+$/.test(name) && { classes: scopeClasses(code, id).classes }),
+      };
+    });
+  }
+
+  // Joins pieces of text into a page. Each piece is [text, number of the file it's from, its first
+  // line there]. Notes which line of the page is which line of a file, for the errors. A piece with
+  // the number -1 only marks a place.
+  function joinPieces(pieces) {
+    const lines = [];
+    let doc = '';
+    let line = 1;
+    let mark = 0;
+    for (const [text, id, from] of pieces) {
+      const end = line + text.split('\n').length - 1;
+      if (id === -1) mark = doc.length;
+      else if (id !== undefined) lines.push([line, end, id, from]);
+      line = end;
+      doc += text;
+    }
+    return { doc, lines, mark };
+  }
+
+  // Puts the files of a project into one page. "shown" is for projects with several pages.
+  function buildProjectDoc(project, withShim, shown = 0, isInside = false) {
+    const all = [...project.files, ...project.inline];
+    const idOf = (at) => all.findIndex((file) => file.at === at);
+    const fileAt = (at) => all[idOf(at)];
+    const page = project.pages[shown];
+    const entry = page && fileAt(page.at);
+    const text = all.map(({ code }) => code).join('\n');
+
+    const isPlain = !page && !needsLinking(fileAt(project.start), 'here');
+    const start = page ? page.begins : isPlain ? [] : [project.start];
+    const modules = modulesOf(project, start, entry);
+    const react = modules.some((file) => file.react);
+    const scripts = isPlain ? [fileAt(project.start)] : modules.filter(({ role }) => role === 'script');
+    const prints = !page && !react && !scripts.some(({ code }) => looksLikeDomJs(code)); // only to the console
+
+    /* ---- the page, or an empty one ---- */
+
+    const own = page ? (withShim ? addBrakesToHtml(entry.code) : entry.code)
+      : prints ? '<pre id="__vc_out"></pre>'
+        : `<div id="${react ? boxFor(text) : /#root|['"]root['"]/.test(text) ? 'root' : 'app'}"></div>`;
+    const html = /<html[\s>]|<!doctype\s+html/i.test(own) ? own
+      : `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${PLAIN_STYLE}</head><body>${own}</body></html>`;
+
+    /* ---- what goes into it ---- */
+
+    function cssOf(at, inside = []) {
+      const file = fileAt(at);
+      const css = /\.module\.\w+$/.test(file.name) ? scopeClasses(file.code, idOf(at)).text : file.code;
+      return css.replace(CSS_IMPORT, (rule, path) => {
+        const other = (project.links[at] || {})[path];
+        return other === undefined || inside.includes(other) ? rule : cssOf(other, [...inside, at]);
+      }).replace(/@import\s+["']tailwindcss["'];?/g, '@tailwind base; @tailwind components; @tailwind utilities;');
+    }
+    const needsTailwind = (css) => /@(?:tailwind|apply)\b/.test(css);
+    const styleTag = (at) => {
+      const css = cssOf(at);
+      return [[`<style${needsTailwind(css) ? ' type="text/tailwindcss"' : ''}>\n`], [css.replace(/<(?=\/style)/gi, '<\\'), idOf(at), 1], ['\n</style>']];
+    };
+    const scriptTag = (at, attributes = '', isRaw = !withShim) => {
+      const { code } = fileAt(at);
+      return [[`<script${attributes}>\n`], [(isRaw ? code : addBrakes(code)).replace(/<(?=\/script|!--)/gi, '<\\'), idOf(at), 1], ['\n<\/script>']];
+    };
+
+    const edits = []; // places in the page, and what to put there
+    const last = []; // what comes at the end of the page
+    const refs = page ? readPage(html).refs : [];
+    const waits = refs.some((ref, i) => ref.way === 'late' && page.places[i].length);
+    refs.forEach((ref, i) => {
+      const files = page.places[i];
+      const put = (pieces) => edits.push({ at: ref.at, end: ref.end, pieces });
+      if (ref.way === 'inline' || files.some((at) => start.includes(at))) put([]); // the module runner starts these
+      else if (!ref.path && waits) {
+        // Libraries that wait for the page have to stay ahead of the scripts that use them.
+        last.push([`${ref.tag.replace(/\s(?:defer|async)(?:\s*=\s*(?:"[^"]*"|'[^']*'))?/gi, '')}<\/script>`]);
+        put([]);
+      } else if (!files.length) return; // not in this chat, so leave it as it is
+      else if (ref.role === 'style') put(files.flatMap(styleTag));
+      else if (ref.way === 'late') {
+        last.push(...files.flatMap((at) => scriptTag(at)));
+        put([]);
+      } else if (ref.way === 'babel') {
+        const attributes = ref.tag.slice(7, -1).replace(/\ssrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, '');
+        put(files.flatMap((at) => scriptTag(at, attributes, true)));
+      } else put(files.flatMap((at) => scriptTag(at, ref.way === 'module' ? ' type="module"' : '')));
+    });
+    // With the files inside the page, a policy that only allows separate files would stop them.
+    const policy = page && /<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy[^>]*>/i.exec(html);
+    if (policy) edits.push({ at: policy.index, end: policy.index + policy[0].length, pieces: [] });
+
+    last.push(...(page ? page.loose.script : isPlain ? [project.start] : []).flatMap((at) => scriptTag(at)));
+    if (prints) last.unshift([`<script>\n(${consolePage})();\n<\/script>`]);
+    if (modules.length) last.push([moduleTags({ files: modules, start: start.map(idOf), react, hasPage: Boolean(page) }, withShim)]);
+
+    const styles = [...project.styles, ...(page ? page.loose.style : [])];
+    const served = Object.fromEntries(Object.entries(project.fetched).map(([path, at]) => [path, fileAt(at).code]));
+    const tailwind = (looksTailwind(text) || styles.some((at) => needsTailwind(cssOf(at)))) && !/cdn\.tailwindcss\.com/i.test(text);
+    const head = [
+      ['', -1], // the console tools go first
+      [`${charset(html)}${Object.keys(served).length ? `<script>(${serveFiles})(${inScript(served)});<\/script>` : ''}${tailwind ? TAILWIND_CDN : ''}`],
+    ];
+
+    /* ---- where it goes ---- */
+
+    const find = (pattern) => pattern.exec(html);
+    const headTag = find(/<head(?:\s[^>]*)?>/i);
+    const top = headTag || find(/<html(?:\s[^>]*)?>/i) || find(/<!doctype[^>]*>/i);
+    const topAt = top.index + top[0].length;
+    const headEnd = headTag ? html.toLowerCase().indexOf('</head', topAt) : -1;
+    if (headEnd >= 0) edits.push({ at: topAt, end: topAt, pieces: head }, { at: headEnd, end: headEnd, pieces: styles.flatMap(styleTag) });
+    else edits.push({ at: topAt, end: topAt, pieces: [...(headTag ? [] : [['<head>']]), ...head, ...styles.flatMap(styleTag), ...(headTag ? [] : [['</head>']])] });
+    const bottom = ['</body', '</html'].map((tag) => html.toLowerCase().lastIndexOf(tag)).find((at) => at > 0) || html.length;
+    edits.push({ at: bottom, end: bottom, pieces: last });
+
+    const pieces = [];
+    let done = 0;
+    const keepUpTo = (end) => {
+      if (end > done) pieces.push([html.slice(done, end), page ? idOf(page.at) : undefined, html.slice(0, done).split('\n').length]);
+    };
+    for (const { at, end, pieces: more } of edits.sort((a, b) => a.at - b.at)) {
+      keepUpTo(at);
+      pieces.push(...more);
+      done = Math.max(done, end);
+    }
+    keepUpTo(html.length);
+    const { doc, lines, mark } = joinPieces(pieces);
+
+    /* ---- the tools ahead of it ---- */
+
+    // Links to the other pages, the way the pages write them
+    const paths = project.pages.flatMap(({ at }) => fileAt(at).links).map((path) => path.replace(/[?#].*$/, ''));
+    const others = Object.fromEntries(paths.map((path) => [path, project.pages.findIndex(({ at }) => pathMatch(path, fileAt(at).name))]).filter(([, i]) => i >= 0));
+    let tools = '';
+    if (withShim || prints) {
+      tools += `<script>window.__vcsFiles=${inScript({ names: all.map(fullName), lines })}<\/script>${CONSOLE_SHIM}`;
+      if (page) tools += missingNote(project.missing.filter(({ by }) => by === page.at).map(({ path }) => path));
+    }
+    if (project.pages.length > 1 && !isInside) {
+      const saved = withShim ? null : project.pages.map((_, i) => buildProjectDoc(project, false, i, true).replace(/<head(?:\s[^>]*)?>/i, '<head>'));
+      tools += `<script>(${followLinks})(${inScript(others)}, ${inScript(saved)})<\/script>`;
+    }
+    return doc.slice(0, mark) + tools + doc.slice(mark);
+  }
+
+  function buildDoc(block, withShim, shown) {
     const { code, kind } = block;
     if (!kind) return null;
+    if (kind === 'project') return buildProjectDoc(block, withShim, shown);
     // Saved files keep the code exactly as it was written.
     const script = withShim ? addBrakes : (js) => js;
 
@@ -1653,9 +2764,10 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
       const page = withShim ? addBrakesToHtml(code) : code;
       const tw = looksTailwind(code) && !/cdn\.tailwindcss\.com/i.test(code) ? TAILWIND_CDN : '';
       const isFull = /<html[\s>]/i.test(code) || /<!doctype\s+html/i.test(code);
-      if (isFull) return injectIntoHead(page, `${withShim ? CONSOLE_SHIM : ''}${tw}`);
+      const note = withShim ? missingNote(block.file.refs.map(({ path }) => path).filter(Boolean)) : '';
+      if (isFull) return injectIntoHead(page, `${charset(page)}${withShim ? CONSOLE_SHIM : ''}${note}${tw}`);
       return frameDoc(
-        `${tw}<style>html,body{margin:0}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}</style>`,
+        `${note}${tw}${PLAIN_STYLE}`,
         page,
         withShim
       );
@@ -1675,19 +2787,15 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
 
     if (kind === 'jsx') {
       const tw = looksTailwind(code) ? TAILWIND_CDN : '';
-      const lang = block.lang === 'ts' ? 'tsx' : block.lang;
-      const brakes = withShim ? `(() => {${splitJs}\n${addBrakes}\nreturn addBrakes;})()` : 'null';
-      return frameDoc(
-        `${REACT_CDN}${tw}<style>html,body{margin:0}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}</style>`,
-        `<div id="root"></div>${sourceTag(code)}\n<script>\n(${reactRunner})((${readSource})(), ${JSON.stringify(lang)}, ${brakes});\n//# sourceURL=venice-sandbox.js\n<\/script>`,
-        withShim
-      );
+      const outside = block.file.needs.map(({ path }) => path).filter((path) => /^https:\/\//.test(path));
+      const file = { id: '', name: '', lang: block.lang === 'ts' ? 'tsx' : block.lang, role: 'script', links: {}, code, outside };
+      return frameDoc(`${tw}${PLAIN_STYLE}`, `<div id="${boxFor(code)}"></div>${moduleTags({ files: [file], start: [''], react: true, hasPage: false }, withShim)}`, withShim);
     }
 
     if (kind === 'js') {
       const targetId = /#root|['"]root['"]/.test(code) ? 'root' : 'app';
       return frameDoc(
-        '<style>html,body{margin:0}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}</style>',
+        PLAIN_STYLE,
         `<div id="${targetId}"></div>${sourceTag(script(code))}\n<script>\n${readSource}\n${runSnippet}\nrunSnippet('', '');\n//# sourceURL=venice-sandbox.js\n<\/script>`,
         withShim
       );
@@ -1783,6 +2891,10 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     background: #0d0f15; color: #d6dcf0; white-space: pre;
     font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
+  .file {
+    position: sticky; top: -12px; margin: 0 -12px 8px; padding: 7px 12px;
+    background: #1d212e; color: #fff; font-weight: 600;
+  }
   .empty {
     position: absolute; inset: 0; display: grid; place-items: center; text-align: center;
     padding: 20px; background: #12151f; color: #8c95ab; font-size: 13px;
@@ -1840,11 +2952,14 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
   const elConsole = shadow.getElementById('console');
 
   let blocks = [];
+  let files = []; // the blocks that can be part of a project
+  let projects = []; // blocks that belong together
   let known = new Map();
   let errors = []; // the first few from the preview that is open
-  let activeIndex = -1;
-  let loadedIndex = -1;
-  let loadedCode = '';
+  let activeId = ''; // the number of a block, or the id of a project
+  let isChosen = false; // whether it was picked from the list
+  let loaded = null; // what the preview shows
+  let shownCode = ''; // what the code view shows
   let lastSelectSig = '';
   let view = 'preview';
   let readyTimer = null;
@@ -1892,7 +3007,11 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     if (d.type === 'ready') {
       shimReady = true;
       clearTimeout(readyTimer);
-      showNotice('');
+      showNotice(loaded ? loaded.note : '');
+      return;
+    }
+    if (d.type === 'page' && loaded && loaded.pages && loaded.pages[d.page]) {
+      openPage(d.page);
       return;
     }
     if (!Array.isArray(d.lines)) return;
@@ -1902,53 +3021,147 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     elError.hidden = !errors.length;
   });
 
-  function readBlock(codeEl, pre, code) {
-    const lang = detectLang(codeEl, pre, code);
-    const kind = previewKindFor(lang, code);
-    return { lang, kind, whole: looksWhole(code, kind), code, title: titleFor(code, lang), lines: code.split('\n').length };
+  // The nearest lines of text above a code block. Models often put the file name there.
+  function linesAbove(pre) {
+    const lines = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    walker.currentNode = pre;
+    let box = null;
+    let line = '';
+    const finish = () => {
+      const text = line.replace(/\s+/g, ' ').trim();
+      // Not the language or the buttons that sit above the code itself
+      if (text.length > 20 || /\.\w/.test(text)) lines.push(text.slice(-300));
+      line = '';
+    };
+    for (let steps = 0; steps < 60 && lines.length < 3; steps += 1) {
+      const node = walker.previousNode();
+      const parent = node && node.parentElement;
+      if (!node || parent.closest('pre')) break;
+      const own = parent.closest('p, li, h1, h2, h3, h4, h5, h6, div, td, summary, section, article, button');
+      if (own !== box) finish();
+      box = own;
+      line = node.data + line;
+    }
+    finish();
+    return lines.slice(0, 3);
+  }
+
+  // Whether two code blocks are part of the same answer. Nothing on the page says so, but an
+  // answer has text between its code, right next to it. A list of answers doesn't.
+  function isSameAnswer(a, b) {
+    let both = a.parentElement;
+    let from = a;
+    while (!both.contains(b)) {
+      from = both;
+      both = both.parentElement;
+    }
+    const to = Array.from(both.children).find((child) => child.contains(b));
+    if (Array.from(both.children).some((child) => /^(?:P|H[1-6]|UL|OL|HR|TABLE|BLOCKQUOTE)$/.test(child.tagName))) return true;
+    if (/^(?:UL|OL|LI|BLOCKQUOTE|DETAILS)$/.test(both.tagName)) return true;
+    // Or each code block is wrapped on its own
+    const isAlone = (box, pre) => box.textContent.length - pre.textContent.length < 40;
+    return isAlone(from, a) && isAlone(to, b);
   }
 
   function scanBlocks() {
     const found = new Map(); // keeps what is known about blocks that haven't changed
+    const before = blocks;
     blocks = [];
+    let answer = 0;
+    let last = null;
     for (const pre of document.querySelectorAll('pre')) {
       const codeEl = pre.querySelector('code') || pre;
       const code = (codeEl.textContent || '').replace(/\r\n/g, '\n');
       if (code.trim().length < 10) continue;
-      const key = `${labelOf(codeEl, pre)}\n${code}`;
-      found.set(key, known.get(key) || readBlock(codeEl, pre, code));
-      blocks.push(found.get(key));
+      const label = labelOf(codeEl, pre);
+      const above = linesAbove(pre);
+      const key = [label, ...above, code].join('\n');
+      found.set(key, known.get(key) || readBlock(label, code, above));
+      if (last && !isSameAnswer(last, pre)) answer += 1;
+      last = pre;
+      blocks.push({ ...found.get(key), answer, key });
     }
     known = found;
-    const count = blocks.filter((b) => b.whole).length || blocks.length;
+    placeLauncher();
+    if (blocks.length && blocks.length === before.length && blocks.every(({ key }, i) => key === before[i].key && blocks[i].answer === before[i].answer)) {
+      blocks = before;
+      return;
+    }
+    files = [];
+    projects = [];
+    try {
+      files = readFiles(blocks);
+      projects = findProjects(files).map((project) => ({
+        ...project,
+        id: `p${project.pages.length ? project.pages[0].at : project.start}-${project.answer}`,
+        kind: 'project',
+        lang: 'project',
+        whole: true,
+        title: projectTitle(project),
+        code: projectText(project.files),
+        lines: project.files.reduce((sum, { code }) => sum + code.split('\n').length, 0),
+      }));
+    } catch (error) { // the single blocks still work
+      console.warn('Venice sandbox: looking for projects failed.', error);
+    }
+    const parts = new Set([...files.filter(({ isPart }) => isPart), ...projects.flatMap((project) => project.files)].map(({ at }) => at));
+    blocks.forEach((block, i) => { block.whole = block.whole && !parts.has(i); });
+    // Files of a project go by their names.
+    projects.forEach((project) => project.files.forEach((file) => { blocks[file.at].title = fullName(file); }));
+    const count = blocks.filter((b) => b.whole).length + projects.length || blocks.length;
     elLauncher.textContent = count ? `◈ Sandbox (${count})` : '◈ Sandbox';
     refreshSelect();
-    placeLauncher();
   }
 
+  const itemFor = (id) => blocks[id] || projects.find((project) => project.id === id);
+
   // What to open first: the newest whole program. Styles alone only if there's nothing better.
-  function newestIndex() {
-    const last = (test) => blocks.reduce((found, block, i) => (test(block) ? i : found), -1);
-    const program = last((b) => b.whole && b.kind !== 'css');
-    if (program >= 0) return program;
-    const any = last((b) => b.whole);
-    return any >= 0 ? any : blocks.length - 1;
+  function newestId() {
+    const all = [
+      ...blocks.map((block, i) => ({ id: String(i), at: i, rank: block.whole ? (block.kind === 'css' ? 1 : 2) : 0 })),
+      ...projects.map(({ id, newest }) => ({ id, at: newest, rank: 2 })),
+    ];
+    return all.reduce((best, item) => (item.rank > best.rank || (item.rank === best.rank && item.at >= best.at) ? item : best)).id;
   }
+
+  // The newest program stays as it was when an answer only has a piece to change in it. Say so.
+  function pieceNote(item) {
+    if (activeId !== newestId()) return '';
+    const parts = files.filter(({ at }) => (item.files ? item.files.some((file) => file.at === at) : String(at) === activeId));
+    const last = Math.max(...parts.map(({ answer }) => answer));
+    const old = parts.find((part) => files.some((file) => file.answer > last && !blocks[file.at].whole && changes(file, part)));
+    if (!old) return '';
+    const [what, all] = item.files ? [blocks[old.at].title, 'file'] : ['this program', 'code'];
+    return `The latest answer only changes a piece of ${what}, so this is still the version before it. Ask Venice for the complete ${all}.`;
+  }
+
+  // 1, 2, 3, 7 becomes 1–3, 7
+  const inShort = (numbers) => numbers.reduce((ranges, number) => {
+    const last = ranges[ranges.length - 1];
+    if (last && number === last[1] + 1) last[1] = number;
+    else ranges.push([number, number]);
+    return ranges;
+  }, []).map(([from, to]) => (from === to ? from : `${from}–${to}`)).join(', ');
 
   function refreshSelect() {
     if (blocks.length === 0) {
       lastSelectSig = '';
       elSelect.innerHTML = '';
-      activeIndex = -1;
+      activeId = '';
       elSelect.disabled = true;
       return;
     }
-    const sig = blocks.map((b) => `${b.lang}|${b.title}|${b.lines}|${b.whole}`).join(';;');
+    const ready = [
+      ...blocks.map((b, i) => ({ at: i, whole: b.whole, id: String(i), text: `${i + 1}. [${b.lang}] ${b.title} (${b.lines}L)` })),
+      ...projects.map((p) => ({ at: p.newest + 0.5, whole: true, id: p.id, text: `${inShort(p.files.map(({ at }) => at + 1))}. [${p.files.length} files] ${p.title} (${p.lines}L)` })),
+    ].sort((a, b) => a.at - b.at);
+    const sig = ready.map((item) => `${item.id}|${item.text}|${item.whole}`).join(';;');
     if (sig !== lastSelectSig) {
       lastSelectSig = sig;
-      const options = blocks.map((b, i) => new Option(`${i + 1}. [${b.lang}] ${b.title} (${b.lines}L)`, String(i)));
-      const whole = options.filter((_, i) => blocks[i].whole);
-      const pieces = options.filter((_, i) => !blocks[i].whole);
+      const options = ready.map(({ id, text }) => new Option(text, id));
+      const whole = options.filter((_, i) => ready[i].whole);
+      const pieces = options.filter((_, i) => !ready[i].whole);
       if (whole.length && pieces.length) {
         // Newest first, so the latest reply is at the top
         elSelect.replaceChildren(...[['Ready to run', whole], ['Pieces and other code', pieces]].map(([label, list]) => {
@@ -1959,9 +3172,9 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
         }));
       } else elSelect.replaceChildren(...options);
       elSelect.disabled = false;
-      if (activeIndex < 0 || activeIndex >= blocks.length) activeIndex = newestIndex();
     }
-    elSelect.value = String(activeIndex);
+    if (!itemFor(activeId)) activeId = newestId();
+    elSelect.value = activeId;
   }
 
   // Every run gets a new frame. Removing the old one stops whatever was still running in it.
@@ -1973,12 +3186,41 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     elFrame = next;
     errors = [];
     elError.hidden = true;
-    if (!doc) loadedIndex = -1;
+    if (!doc) loaded = null;
+  }
+
+  function openPage(shown) {
+    clearConsole();
+    showNotice('');
+    shimReady = false;
+    clearTimeout(readyTimer);
+    const item = loaded;
+    try {
+      replaceFrame(buildDoc(item, true, shown));
+      readyTimer = setTimeout(() => {
+        if (!shimReady) {
+          showNotice('Preview script did not respond (Venice CSP may block inline scripts). Use "Save .html" to open it locally with no restrictions.');
+        }
+      }, 1200);
+    } catch (err) {
+      showNotice(`Iframe blocked (${err.message}). Use "Save .html" to open it locally.`);
+    }
+  }
+
+  function showCode(item) {
+    if (shownCode === activeId + item.code) return;
+    shownCode = activeId + item.code;
+    elCode.replaceChildren(...(item.files ? item.files.flatMap((file) => {
+      const name = document.createElement('div');
+      name.className = 'file';
+      name.textContent = fullName(file);
+      return [name, `${file.code}\n\n`];
+    }) : [item.code]));
   }
 
   function renderActive(forceReload) {
-    const block = blocks[activeIndex];
-    if (!block) {
+    const item = itemFor(activeId);
+    if (!item) {
       elEmpty.hidden = false;
       elFrame.hidden = true;
       elCode.hidden = true;
@@ -1989,41 +3231,26 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     }
 
     elEmpty.hidden = true;
-    const canPreview = Boolean(block.kind);
-    elSave.textContent = canPreview ? 'Save .html' : `Save .${EXT_MAP[block.lang] || 'txt'}`;
+    const canPreview = Boolean(item.kind);
+    elSave.textContent = canPreview ? 'Save .html' : `Save .${EXT_MAP[item.lang] || 'txt'}`;
     elTabPreview.classList.toggle('active', view === 'preview');
     elTabCode.classList.toggle('active', view === 'code');
+    const isLoaded = loaded && loaded.activeId === activeId;
 
     if (view === 'preview' && canPreview) {
       elCode.hidden = true;
       elFrame.hidden = false;
-      const needsLoad = forceReload || loadedIndex !== activeIndex || loadedCode !== block.code;
-      if (needsLoad) {
-        loadedIndex = activeIndex;
-        loadedCode = block.code;
-        clearConsole();
-        showNotice('');
-        shimReady = false;
-        clearTimeout(readyTimer);
-        const doc = buildDoc(block, true);
-        try {
-          replaceFrame(doc);
-          readyTimer = setTimeout(() => {
-            if (!shimReady) {
-              showNotice('Preview script did not respond (Venice CSP may block inline scripts). Use "Save .html" to open it locally with no restrictions.');
-            }
-          }, 1200);
-        } catch (err) {
-          showNotice(`Iframe blocked (${err.message}). Use "Save .html" to open it locally.`);
-        }
+      if (forceReload || !isLoaded || loaded.code !== item.code) {
+        loaded = { ...item, activeId, note: pieceNote(item) };
+        openPage(0);
       }
     } else {
       clearTimeout(readyTimer);
-      if (loadedIndex >= 0 && loadedIndex !== activeIndex) replaceFrame('');
+      if (loaded && !isLoaded) replaceFrame('');
       elFrame.hidden = true;
       elCode.hidden = false;
-      elCode.textContent = block.code;
-      showNotice(canPreview ? '' : unpreviewableReason(block.lang, block.code));
+      showCode(item);
+      showNotice(canPreview ? pieceNote(item) : unpreviewableReason(item.lang, item.code));
     }
   }
 
@@ -2041,7 +3268,8 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     elLauncher.classList.toggle('panel-open', open);
     if (open) {
       scanBlocks();
-      if (blocks.length) activeIndex = newestIndex();
+      if (blocks.length) activeId = newestId();
+      isChosen = false;
       refreshSelect();
       renderActive(true);
     } else {
@@ -2086,7 +3314,8 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
   window.addEventListener('resize', placeLauncher);
 
   elSelect.addEventListener('change', () => {
-    activeIndex = Number(elSelect.value);
+    activeId = elSelect.value;
+    isChosen = true;
     renderActive(true);
   });
 
@@ -2102,6 +3331,10 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
 
   elReload.addEventListener('click', () => {
     scanBlocks();
+    // The rest of the answer may have come since: then show the project instead of its first file.
+    const whole = projects.filter(({ files }) => files.some(({ at }) => String(at) === activeId)).pop();
+    if (whole && !isChosen) activeId = whole.id;
+    refreshSelect();
     renderActive(true);
   });
 
@@ -2116,13 +3349,13 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
   }
 
   elCopy.addEventListener('click', () => {
-    if (blocks[activeIndex]) copy(blocks[activeIndex].code, elCopy, 'Copy');
+    if (itemFor(activeId)) copy(itemFor(activeId).code, elCopy, 'Copy');
   });
 
-  elError.addEventListener('click', () => copy(errorReport({ ...blocks[loadedIndex], code: loadedCode }, errors), elError, 'Copy error'));
+  elError.addEventListener('click', () => copy(errorReport(loaded, errors), elError, 'Copy error'));
 
   elSave.addEventListener('click', () => {
-    const block = blocks[activeIndex];
+    const block = itemFor(activeId);
     if (!block) return;
     const isHtmlOut = Boolean(block.kind);
     const content = isHtmlOut ? buildDoc(block, false) : block.code;
@@ -2132,7 +3365,7 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `venice-artifact-${activeIndex + 1}.${ext}`;
+    a.download = `venice-artifact-${(block.files ? block.files[0].at : Number(activeId)) + 1}.${ext}`;
     document.body.appendChild(a);
     a.click();
     a.remove();

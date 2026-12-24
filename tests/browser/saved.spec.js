@@ -26,7 +26,7 @@ export default function App() {
       await page.locator('#__vcs_in').press('Enter');
       await expect(page.locator('#__vcs_term')).toHaveText(/Q\? z\s*3z/);
     }],
-    ['an HTML page', 'html', `<!DOCTYPE html>\n<html>\n<body>\n<h1></h1>\n<script>\nlet total = 0;\n${loop}\ndocument.querySelector('h1').textContent = 'Mine ' + total;\n</script>\n</body>\n</html>`, (page) => expect(page.locator('h1')).toHaveText('Mine 3')],
+    ['an HTML page', 'html', `<!DOCTYPE html>\n<html>\n<body>\n<h1></h1>\n<script>\nlet total = 0;\n${loop}\ndocument.querySelector('h1').textContent = '© Mine ' + total;\n</script>\n</body>\n</html>`, (page) => expect(page.locator('h1')).toHaveText('© Mine 3')],
   ]) {
     test(`${name}: works on its own, with the code as written`, async ({ venice, page, context }, info) => {
       await venice.open([{ label, code: text }]);

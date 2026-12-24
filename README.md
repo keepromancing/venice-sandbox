@@ -21,6 +21,7 @@ Tap the update icon next to the script in Violentmonkey, or open the link again.
 
 Open one of these links and install it over the current one. It stays on that version until you open the main link again.
 
+- [1.4.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/6261ef239f10719a5febd326b927e2165f1ae37e/venice-sandbox.user.js)
 - [1.3.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/a78f82398cb2690f6f81c30c409345bb2f2b5da2/venice-sandbox.user.js)
 - [1.2.2](https://raw.githubusercontent.com/keepromancing/venice-sandbox/7d63b7893dacc9af9158f30368081eda9f88c392/venice-sandbox.user.js)
 - [1.2.1](https://raw.githubusercontent.com/keepromancing/venice-sandbox/fe5f82740ea4a8b37de7238266e2da8f6d4e8612/venice-sandbox.user.js)
@@ -30,20 +31,31 @@ Open one of these links and install it over the current one. It stays on that ve
 
 - HTML, SVG and CSS
 - JavaScript, with its console output
-- React in a single file, as JSX or TypeScript (TSX), with or without Tailwind classes
+- React, as JSX or TypeScript (TSX), with or without Tailwind classes
+- Projects in several files: a page with its styles and scripts, React split into components, JavaScript or TypeScript modules, and small sites with several pages
 - Small Node programs that ask questions in a terminal
 
-Other packages, and code split over several files, won't run. The preview says so instead of staying blank.
+Other packages, like icon or chart libraries for React, won't run. The preview says so instead of staying blank.
+
+## Projects in several files
+
+When an answer has several files, the list shows them as one project, like **2–4. [3 files] To-Do List**. The numbers are the code blocks it's made of. The single files are still in the list, under **Pieces and other code**.
+
+- File names help, but it works without them. The script looks at what each file asks for and what the others offer.
+- If a later answer only sends the file it changed, that gives a new version of the project with the other files as they were.
+- If an answer only sends a few lines to replace, the preview can't put them in. It tells you, and you can ask Venice for the complete file.
+- **Code** shows all files, and **Copy** copies them with their names.
+- **Save .html** makes one file that works on its own.
 
 ## When something breaks
 
-If a preview shows an error, a red **Copy error** button appears. It copies a message with the error and the lines around it. Paste that into the chat, and Venice can fix its own mistake.
+If a preview shows an error, a red **Copy error** button appears. It copies a message with the error, the file it's in and the lines around it. Paste that into the chat, and Venice can fix its own mistake.
 
 ## Good to know
 
 - Previews run in a locked-down frame. They can't read the Venice page, your account or its stored data.
 - Previews can reach the internet.
-- React previews download React and Babel from unpkg.com, and Tailwind from cdn.tailwindcss.com.
+- React previews download React and Babel from unpkg.com, and Tailwind from cdn.tailwindcss.com. Projects with modules need Babel too.
 - If a preview gets stuck, for example in an endless loop, it asks after five seconds whether to keep running. In Firefox the whole Venice tab waits until then. This doesn't cover one-line recursive functions, web workers, or pages that bring their own Babel.
 
 ## Changing the script

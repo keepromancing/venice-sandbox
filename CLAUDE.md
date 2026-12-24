@@ -8,12 +8,14 @@
 - **Don't run the whole suite yourself**, and don't rerun it to be sure. While working on one thing, run only the tests for it, for example `npx playwright test tests/browser/logging.spec.js --project=chrome`.
 - The result: `gh api repos/keepromancing/venice-sandbox/commits/<sha>/check-runs`. What failed and why: `gh api repos/keepromancing/venice-sandbox/check-runs/<id>/annotations`.
 - New behaviour gets a test in the file it belongs to. Snippets go in `tests/snippets/`.
+- `tests/snippets/projects/` has whole answers in Markdown, one chat per file, with the projects that should be found in them on top (`tests/support/answers.js` explains the format). When a real chat goes wrong, add it there first.
 
 ## Changes
 
 - `main` is what people install, and Violentmonkey updates from it by itself. Never push to it. Build on a branch, open a pull request, and leave merging to the owner.
 - Raise `@version` with every change to the script, or nobody gets it. A test checks this.
-- Some functions run inside the preview, not on Venice's page: the sections "console output", "a brake for code that never stops" and "React runner". `buildDoc()` copies their source into the preview, so they can only use each other and the browser's own functions. Keep closing script tags and HTML comment openers out of them.
+- Some functions run inside the preview, not on Venice's page: the sections "console output", "a brake for code that never stops" and "module runner", and those marked "Runs in the preview". `buildDoc()` copies their source into the preview, so they can only use each other and the browser's own functions. Keep closing script tags and HTML comment openers out of them.
+- `findProjects()` decides which blocks belong together. It never relies on one sign alone, because file names, language labels and the borders between answers can each be missing. Judge by what a file asks for and offers.
 
 ## What the tests can't see
 

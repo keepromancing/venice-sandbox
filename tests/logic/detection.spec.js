@@ -1,5 +1,5 @@
 const { test, expect } = require('../support/venice');
-const { detectLang, previewKindFor, looksWhole, titleFor } = require('../support/script');
+const { readBlock, titleFor } = require('../support/script');
 const unlabelled = require('../snippets/unlabelled');
 const react = require('../snippets/react');
 const longer = require('../snippets/longer');
@@ -9,9 +9,8 @@ const { code } = require('../snippets/code');
 const FAMILY = { html: 'html', svg: 'html', jsx: 'react', tsx: 'react', js: 'script', ts: 'script', css: 'css' };
 
 function judge(text, label = '') {
-  const lang = label || detectLang(null, null, text);
-  const kind = previewKindFor(lang, text);
-  return { lang, kind, whole: looksWhole(text, kind) };
+  const { lang, kind, whole } = readBlock(label, text);
+  return { lang, kind, whole };
 }
 
 test.describe('code without a language label', () => {

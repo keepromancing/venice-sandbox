@@ -2,16 +2,6 @@ const { test, expect, USERSCRIPT } = require('../support/venice');
 const { code } = require('../snippets/code');
 
 test.describe('the copy error button', () => {
-  // Catches what a button puts on the clipboard.
-  async function copied(venice, button = 'btn-error') {
-    await venice.page.evaluate(() => {
-      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { window.copied = text; } } });
-    });
-    await venice.ui(button).click();
-    await expect(venice.ui(button)).toHaveText('Copied');
-    return venice.page.evaluate(() => window.copied);
-  }
-
   // A real case: a model left out one bracket.
   test('gives Venice a missing bracket in React code to fix', async ({ venice }) => {
     await venice.open([{ label: 'tsx', code: code`
@@ -29,7 +19,7 @@ export default function App() {
   return <h1>Tic-Tac-Toe {n}</h1>;
 }` }]);
     await expect(venice.ui('btn-error')).toBeVisible();
-    expect(await copied(venice)).toBe(code`
+    expect(await venice.copied('btn-error')).toBe(code`
 I ran your code "App" (tsx, 13 lines) and got this error:
 
 \`\`\`
@@ -61,7 +51,7 @@ Please fix it and send me the complete code again.`);
     test(`works for ${name}`, async ({ venice }) => {
       await venice.open([{ label, code: text }]);
       await expect(venice.ui('btn-error')).toBeVisible();
-      const message = await copied(venice);
+      const message = await venice.copied('btn-error');
       expect(message).toMatch(error);
       expect(message).toContain(line);
     });
@@ -84,7 +74,7 @@ Please fix it and send me the complete code again.`);
 
   test('the ordinary copy button still copies the code', async ({ venice }) => {
     await venice.open([{ label: 'html', code: '<h1>Mine</h1>' }]);
-    expect(await copied(venice, 'btn-copy')).toBe('<h1>Mine</h1>');
+    expect(await venice.copied('btn-copy')).toBe('<h1>Mine</h1>');
     await expect(venice.ui('btn-copy')).toHaveText('Copy');
   });
 });
