@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Venice Live Code Sandbox
 // @namespace    local.venice.sandbox
-// @version      1.2.2
+// @version      1.3.0
 // @description  Sandboxed live preview drawer (including interactive Node CLI terminal) for code blocks on venice.ai
 // @match        https://venice.ai/*
 // @match        https://*.venice.ai/*
@@ -64,6 +64,73 @@
       .replace(/(^|[^:])\/\/[^\n]*/g, '$1');
   }
 
+  // Splits JavaScript into words, strings, comments and single characters. Each part knows the
+  // part before it (prev, not counting spaces and comments) and the bracket it's in (inside).
+  function splitJs(code) {
+    const PART = /(\s+)|(\/\/.*|\/\*[^]*?(?:\*\/|$)|^#!.*)|('(?:\\[^]|[^'\\\n])*'|"(?:\\[^]|[^"\\\n])*")|([\w$\u0080-\uffff]+)|(=>|\+\+|--|\.\.\.|[^])/y;
+    const REGEX = /\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/[a-z]*/y;
+    const TEMPLATE = /(?:\\[^]|\$(?!\{)|[^`\\$])*(?:`|\$\{|$)/y;
+    const parts = [];
+    const open = [];
+    let prev = null;
+    let at = 0;
+
+    const read = (pattern, from) => {
+      pattern.lastIndex = from;
+      return pattern.exec(code);
+    };
+    const add = (type, text, extra) => {
+      const part = { type, text, at, prev, inside: open[open.length - 1] || null, ...extra };
+      parts.push(part);
+      at += text.length;
+      if (type !== 'space' && type !== 'comment') prev = part;
+      return part;
+    };
+    // A slash starts a regular expression where a value could start, and divides anywhere else.
+    const valueCanStart = () => {
+      if (!prev) return true;
+      if (prev.type === 'word') {
+        return /^(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await)$/.test(prev.text) &&
+          !(prev.prev && prev.prev.text === '.');
+      }
+      if (prev.type !== 'mark') return false;
+      if (prev.text === '<' && prev.at === at - 1) return false; // a closing tag in JSX
+      if (prev.text === ')') return /^(?:if|while|for|with)$/.test(prev.open && prev.open.prev ? prev.open.prev.text : '');
+      if (prev.text === '}') return Boolean(prev.open) && prev.open.block;
+      return !/^(?:\]|\.|\+\+|--)$/.test(prev.text);
+    };
+    const readTemplate = (start) => {
+      const text = code.slice(at, at + start) + read(TEMPLATE, at + start)[0];
+      const more = text.endsWith('${') && !/(?:^|[^\\])(?:\\\\)*\\\$\{$/.test(text);
+      const part = add('template', text);
+      if (more) open.push(part);
+    };
+
+    while (at < code.length) {
+      const [text, space, comment, string, word] = read(PART, at);
+      const holder = open[open.length - 1];
+      if (space) add('space', text);
+      else if (comment) add('comment', text);
+      else if (string) add('string', text);
+      else if (word) add('word', text);
+      else if (text === '`') readTemplate(1);
+      else if (text === '}' && holder && holder.type === 'template') {
+        open.pop();
+        readTemplate(1);
+      } else if (text === '/' && valueCanStart() && read(REGEX, at)) add('regex', read(REGEX, at)[0]);
+      else if (/[([{]/.test(text)) {
+        const block = !prev || /^(?:[;{})]|=>|else|do|try|finally)$/.test(prev.text);
+        open.push(add('mark', text, { block }));
+      } else if (/[)\]}]/.test(text)) {
+        const match = holder && holder.text === { ')': '(', ']': '[', '}': '{' }[text];
+        if (match) open.pop();
+        add('mark', text, { open: match ? holder : null });
+      } else add('mark', text);
+    }
+    parts.unclosed = open.length;
+    return parts;
+  }
+
   function extractModuleSpecifiers(code) {
     const stripped = stripComments(code);
     const specs = [];
@@ -103,52 +170,106 @@
     );
   }
 
-  function looksLikeJsx(code) {
-    const stripped = stripComments(code);
-    return (
-      /(?:^|\n)\s*import\b[^;]{0,200}\bfrom\s+['"]react['"]/.test(stripped) ||
-      /\bexport\s+default\s+function\s+[A-Z]\w*/.test(stripped) ||
-      (/\breturn\s*\(\s*<[A-Za-z]/.test(stripped) && /<\/[A-Za-z]/.test(stripped))
-    );
-  }
-
   function looksLikeDomJs(code) {
     const stripped = stripComments(code);
     return /\b(document|window|localStorage|sessionStorage|querySelector|getElementById|addEventListener|ReactDOM|createRoot|requestAnimationFrame)\b/.test(stripped);
   }
 
-  function detectLang(codeEl, preEl, code) {
-    const candidates = [
-      codeEl?.getAttribute('data-language'),
-      codeEl?.getAttribute('data-lang'),
-      preEl?.getAttribute('data-language'),
-      preEl?.getAttribute('data-lang'),
-    ];
-    const cls = `${codeEl?.className || ''} ${preEl?.className || ''}`;
-    const clsMatch = /(?:language|lang)-([a-z0-9+#-]+)/i.exec(cls);
-    if (clsMatch) candidates.unshift(clsMatch[1]);
+  /* -------------------------------------------------- what kind of code is it? */
 
-    for (const raw of candidates) {
-      const key = String(raw || '').trim().toLowerCase();
-      if (key && key in LANG_ALIASES) return LANG_ALIASES[key];
-      if (key) return key;
+  // The same code is looked at several times in a row, so keep the last result.
+  const lastSplit = {};
+  function partsOf(code) {
+    if (lastSplit.code !== code) Object.assign(lastSplit, { code, parts: splitJs(code) });
+    return lastSplit.parts;
+  }
+
+  // JavaScript without its comments and without what is inside strings, so that the text of a
+  // program can't be mistaken for its code.
+  function bareJs(code) {
+    const stand = { comment: ' ', string: "''", template: '``', regex: '/x/' };
+    return partsOf(code).map((part) => stand[part.type] || part.text).join('');
+  }
+
+  // Tags where a value goes, like return <p> or => <Card, are JSX. Older code calls React by name.
+  function looksLikeJsx(code) {
+    const bare = bareJs(code);
+    return (
+      (/(?:^|[(,=?:[{}>&|;]|\breturn|\bdefault)\s*<(?:[A-Za-z][\w.:-]*(?=[\s/>])|>)/.test(bare) && /<\/|\/>/.test(bare)) ||
+      /\buse(?:State|Effect|Ref|Memo|Callback|Reducer|Context|LayoutEffect|Id|Transition|DeferredValue)\s*[(<]/.test(bare) ||
+      /\bReactDOM\b|\bReact\.[a-z]/i.test(bare) ||
+      /\b(?:from\s*|import\s*|require\s*\(\s*)['"]react(?:-dom)?(?:\/[\w-]+)?['"]/.test(code)
+    );
+  }
+
+  function looksTyped(code) {
+    const bare = bareJs(code);
+    return (
+      /^[ \t]*(?:export\s+)?(?:declare\s+)?(?:interface\s+\w+[^\n{=(]*\{|type\s+\w+(?:<[^=\n]*>)?\s*=|enum\s+\w+\s*\{)/m.test(bare) ||
+      /\bimport\s+type\b|\buse(?:State|Ref|Reducer|Memo)<|\b(?:const|let|var)\s+\w+\s*:\s*[A-Za-z]/.test(bare) ||
+      /\(\s*(?:\w+|\{[^{}]*\})\??\s*:\s*(?:\{|[A-Z]\w*\b|(?:string|number|boolean|any|unknown)\b)/.test(bare) ||
+      /\)\s*:\s*(?:[A-Z][\w.]*|string|number|boolean|void|any)(?:<[^>]*>|\[\]|\s*\|\s*\w+)*\s*(?:=>|\{)/.test(bare)
+    );
+  }
+
+  const HTML_TAG = /^<(?:html|head|body|div|section|main|header|footer|nav|article|aside|form|button|input|label|select|textarea|table|t[rdh]|thead|tbody|[uod]l|li|p|h[1-6]|span|a|img|video|audio|canvas|iframe|script|style|link|meta|title|details|dialog|fieldset|figure|picture|blockquote|pre|code|em|strong|b|i|small|br|hr|center|marquee|[a-z]+-[\w-]+)\b/i;
+
+  // After a reload, the code blocks of an older chat seem to come without their language. Then
+  // the code itself has to tell.
+  function guessLang(code) {
+    const t = code.replace(/^(?:\s|<!--[^]*?-->|<\?xml[^>]*>)+/, '');
+    if (/^<!doctype\s+html|^<html[\s>]/i.test(t)) return 'html';
+    if (/^<svg[\s>]/i.test(t)) return 'svg';
+    if (/^<\?php/.test(t)) return 'php';
+    if (/^<(?:template|script\s+setup)\b/.test(t)) return 'vue';
+    if (/^<[A-Za-z>]/.test(t)) {
+      const markup = t.replace(/<(script|style)\b[^]*?<\/\1>/gi, '');
+      if (/<[A-Z][\w.]*[\s/>]|<>|\sclassName=|<[^>]*\s[\w-]+=\{|\{\/\*|>\s*\{[\w.]+(?:\(|\}|\s*(?:&&|\?))/.test(markup)) return 'jsx';
+      return HTML_TAG.test(t) ? 'html' : 'xml';
     }
 
-    const t = code.trim();
-    if (/^<!doctype\s+html/i.test(t) || /<html[\s>]/i.test(t)) return 'html';
-    if (/^<svg[\s>]/i.test(t) && /<\/svg>\s*$/i.test(t)) return 'svg';
-    if (/\b(?:ReactDOM\.createRoot|export\s+default\s+function\s+[A-Z]|import\s+React)\b/.test(t) || looksLikeJsx(t)) return 'jsx';
-    if (/<(div|section|main|header|button|form|style)[\s>]/i.test(t) && /<\/[a-z]+>/i.test(t) && !looksLikeNodeJs(t)) return 'html';
-    if (!/^[[{]/.test(t) && /^(?:body|html|:root|\.[a-z_-]+|#[a-z_-]+)\s*\{[^}]*:[^;}]+;/i.test(t)) return 'css';
-    if (looksLikeNodeJs(t) || looksLikeDomJs(t)) return 'js';
-    if (/^\s*\/\/[^\n]*\.(?:m|c)?js\b/i.test(t)) return 'js';
+    const firstLine = t.split('\n').find((line) => line.trim() && !/^\s*#/.test(line)) || '';
+    if (/^\s*(?:\$\s+\S|export\s+[A-Z_]+=|(?:sudo\s+)?(?:npm|npx|yarn|pnpm|bun|node|python3?|pip3?|git|cd|mkdir|curl|brew|apt(?:-get)?|docker)\s+[\w./@-])/.test(firstLine)) return 'bash';
+    if (/^[[{]/.test(t)) {
+      try {
+        JSON.parse(t);
+        return 'json';
+      } catch { /* not JSON, then */ }
+    }
+
+    const css = t.replace(/\/\*[^]*?\*\//g, '').trim();
+    if (/^@(?:charset|import|layer|media|supports|container|font-face|keyframes|property|tailwind|theme|apply|page|custom-\w+)\b/.test(css)) return 'css';
     if (
-      /\b(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=|\bfunction\s+[A-Za-z_$][\w$]*\s*\(|\bconsole\.(?:log|warn|error)\s*\(/.test(t) &&
-      !/\b(?:fn|pub\s+fn)\s+\w+\s*\(/.test(t)
-    ) {
-      return 'js';
-    }
+      !/^(?:export|import|var|class|if|for|while|do|async|type|interface|enum|declare|namespace|module|switch|try|struct|impl|trait|pub|public)\b|=>|\b(?:const|let|function|return|extends)\b/.test(css) &&
+      /^(?:[^{}'"`;=()]|\[[^\]\n]*\]|\((?:[^(){};]|\([^(){};]*\))*\))+\{\s*(?:-{0,2}[a-z][\w-]*\s*:\s*[^;{}]+[;}]|\}|&|[.#:>][^{};]*\{)/i.test(css)
+    ) return 'css';
+
+    if (looksLikeJsx(code)) return looksTyped(code) ? 'tsx' : 'jsx';
+
+    const bare = bareJs(code);
+    if (/^\s*(?:(?:async\s+)?def\s+\w+\s*\(|class\s+\w+[^{;]*:\s*$|from\s+[\w.]+\s+import\b|import\s+[\w.]+(?:\s+as\s+\w+)?\s*$|elif\b|(?:if|for|while|with)\s[^{}]*:\s*$|print\s*\()/m.test(bare)) return 'python';
+    if (/^\s*(?:(?:pub\s+)?fn\s+\w|func\s+[\w(]|fun\s+\w|#include\b|using\s+[\w.]+;|package\s+[\w.]+;?\s*$|public\s+(?:static\s+|final\s+|class\s)|struct\s+\w|impl\b|let\s+mut\b|end\s*$)|\bprintln\b|\bfmt\.\w|\bSystem\.out\b|\bConsole\.Write|\bstd::|:=/m.test(bare)) return 'text';
+    if (
+      /(?:^|[;{}])\s*(?:const|let|var)\s+[\w$[{]|\bfunction\b\s*\*?\s*[\w$]*\s*\(|=>\s*[^\s=]|^\s*(?:import|export)\s+[\w${*'"]|^\s*class\s+\w+[^\n{]*\{/m.test(bare) ||
+      /\b(?:console|document|window|localStorage|sessionStorage|process|module)\s*\.\s*\w+\s*(?:[(=.[]|$)|\brequire\s*\(|\bawait\s+\w/m.test(bare) ||
+      /^\s*(?:interface|type|enum)\s+\w+/m.test(bare)
+    ) return looksTyped(code) ? 'ts' : 'js';
     return 'text';
+  }
+
+  // The language Venice gives for a block, if it does
+  function labelOf(codeEl, preEl) {
+    const fromClass = /(?:language|lang)-([a-z0-9+#-]+)/i.exec(`${codeEl?.className || ''} ${preEl?.className || ''}`);
+    const labels = [
+      fromClass && fromClass[1],
+      ...[codeEl, preEl].flatMap((el) => [el?.getAttribute('data-language'), el?.getAttribute('data-lang')]),
+    ];
+    return labels.map((label) => String(label || '').trim().toLowerCase()).find(Boolean) || '';
+  }
+
+  function detectLang(codeEl, preEl, code) {
+    const label = labelOf(codeEl, preEl);
+    return label ? LANG_ALIASES[label] || label : guessLang(code);
   }
 
   function previewKindFor(lang, code) {
@@ -209,17 +330,39 @@
   }
 
   // Replies often quote pieces of a program next to the program itself. A piece is code that
-  // stops halfway, or that would run without showing anything.
+  // stops halfway, shows nothing when it runs, or needs parts of a page that aren't there.
   function looksWhole(code, kind) {
     if (!kind) return false;
-    if (kind === 'html' || kind === 'svg' || kind === 'css') return true;
-    const stripped = stripComments(code);
-    if (stripped.split('{').length !== stripped.split('}').length) return false;
-    if (kind === 'js-console') return /\bconsole\.\w+\s*\(/.test(stripped);
-    if (kind !== 'jsx') return true;
-    if (/^\s*</.test(stripped) || /\bcreateRoot\s*\(|\bReactDOM\.render\s*\(/.test(stripped)) return true;
-    const hasMarkup = /<\/[A-Za-z>]|\/>|\bcreateElement\s*\(/.test(stripped);
-    return hasMarkup && /\bexport\s+default\b|\b(?:function|class|const|let|var)\s+[A-Z]/.test(stripped);
+    if (kind === 'svg' || kind === 'css') return true;
+    if (kind === 'html') {
+      const unseen = /<!--[^]*?-->|<(?:link|meta|base)\b[^>]*>|<\/?head\b[^>]*>|<(title|style)\b[^]*?<\/\1>|<script\b[^>]*\ssrc\s*=[^>]*>\s*<\/script>/gi;
+      return code.replace(unseen, '').trim() !== '';
+    }
+    const bare = bareJs(code);
+    // Quotes in the text of JSX can confuse one of these, but hardly both.
+    const isBalanced = (text) => text.split('{').length === text.split('}').length;
+    if (!isBalanced(bare) && !isBalanced(stripComments(code))) return false;
+    if (kind === 'node-cli') return true;
+    if (kind === 'jsx') {
+      if (/^\s*</.test(bare) || /\bcreateRoot\s*\(|\bReactDOM\.render\s*\(/.test(bare)) return true;
+      const hasMarkup = /<\/|\/>|\bcreateElement\s*\(/.test(bare);
+      return hasMarkup && /\bexport\s+default\b|\b(?:function|class|const|let|var)\s+[A-Z]/.test(bare);
+    }
+    return !needsAPage(code) && /\bconsole\.\w+\s*\(|\b(?:alert|confirm|prompt)\s*\(|\bdocument\.(?:body|write)|\.(?:innerHTML|textContent|innerText|append|appendChild|prepend|replaceChildren|insert\w+)\b/.test(bare);
+  }
+
+  // Whether a script looks for elements that it doesn't make itself, like the script.js of an
+  // answer that comes with its own HTML. The preview only provides #app or #root.
+  function needsAPage(code) {
+    const wanted = [];
+    let own = '';
+    for (const { type, text, prev } of partsOf(code)) {
+      const call = type === 'string' && prev && prev.text === '(' && prev.prev ? prev.prev.text : '';
+      if (/^getElements?By/.test(call)) wanted.push(text.slice(1, -1));
+      else if (/^querySelector/.test(call)) wanted.push(...(text.match(/[#.][\w-]+/g) || text.match(/[a-z][\w-]*/i) || []));
+      else if (type === 'string' || type === 'template') own += `${text}\n`;
+    }
+    return wanted.map((name) => name.replace(/^[#.]/, '')).some((name) => !/^(?:app|root|body|html|head)$/.test(name) && !own.includes(name));
   }
 
   function looksTailwind(code) {
@@ -518,9 +661,138 @@
     document.body.append(script);
   }
 
+  /* -------------------------------------------------- a brake for code that never stops */
+
+  // Runs inside the preview frame. The loops and functions there call __vcsBrake() now and then.
+  // When the code has been busy for five seconds without giving anything else a turn, it asks
+  // whether to go on. In Firefox a busy preview holds up the whole Venice tab until then.
+  function installBrake() {
+    const PATIENCE = 5000;
+    const clock = performance.now.bind(performance);
+    const turns = new MessageChannel();
+    let hadTurn = true; // whether anything else got a turn since the last look at the clock
+    let last = 0; // when that was
+    let busy = 0;
+    let limit = PATIENCE;
+    let stopped = null; // the error, once the answer was no
+
+    turns.port1.onmessage = () => { hadTurn = true; };
+
+    // Waiting for an answer in a pop-up doesn't count as being busy.
+    const [, ask] = ['alert', 'confirm', 'prompt'].map((name) => {
+      const native = window[name].bind(window);
+      window[name] = (...args) => {
+        try { return native(...args); } finally { last = clock(); }
+      };
+      return window[name];
+    });
+
+    window.__vcsSkip = 0; // checks to let pass until the next look
+    window.__vcsBrake = () => {
+      window.__vcsSkip = 0;
+      const now = clock();
+      const gap = now - last;
+      last = now;
+      if (hadTurn) {
+        hadTurn = false;
+        stopped = null;
+        busy = 0;
+        limit = PATIENCE;
+        turns.port2.postMessage(0);
+        return;
+      }
+      if (!stopped) {
+        busy += Math.min(gap, 1000); // a longer gap means the phone was asleep
+        if (busy < limit) {
+          window.__vcsSkip = gap > 20 ? 0 : 100;
+          return;
+        }
+        const goOn = ask(`This preview has been busy for ${Math.round(busy / 1000)} seconds without a break. It may be stuck in an endless loop.\n\nKeep it running?`);
+        hadTurn = false; // Firefox lets messages through while the question is open
+        turns.port2.postMessage(0);
+        if (goOn) {
+          busy = 0;
+          limit *= 2;
+          return;
+        }
+        stopped = new Error('Stopped, because this code kept running without a break. Look for a loop that never ends.');
+      }
+      throw stopped;
+    };
+  }
+
+  // Adds a check to every loop and function, so code that never stops can be interrupted.
+  // Nothing moves to another line, so line numbers in errors stay right.
+  function addBrakes(code) {
+    const CHECK = '__vcsSkip--<1&&__vcsBrake()';
+    // Code for a worker runs somewhere else, where the check doesn't exist.
+    if (/\bWorker\b/.test(code)) return code;
+    const parts = splitJs(code);
+    if (parts.unclosed) return code;
+
+    const edits = [];
+    // The word that a bracket belongs to: "while" in while (…), "for" in for await (…)
+    const headOf = (bracket) => {
+      let head = bracket.prev;
+      if (head && head.text === 'await' && head.prev && head.prev.text === 'for') head = head.prev;
+      return head && head.type === 'word' && !(head.prev && head.prev.text === '.') ? head.text : '';
+    };
+    const classes = []; // for every class whose body is still to come, the bracket around it
+
+    parts.forEach((part, i) => {
+      const { text, at, prev, inside } = part;
+      if (part.type === 'word') {
+        if (prev && prev.text === '.') return; // a property, like in a.class
+        if (text === 'class') classes.push(inside);
+        if ((text === 'of' || text === 'in') && inside && !inside.each && prev !== inside) inside.each = part;
+        return;
+      }
+      if (part.type !== 'mark') return;
+      if (text === ';' && inside) (inside.stops = inside.stops || []).push(part);
+      if (text === ')' && !part.open) edits.broken = true;
+      if (text === ')' && part.open) {
+        const head = headOf(part.open);
+        if (head === 'while') edits.push([part.open.at + 1, `${CHECK},`]);
+        if (head === 'for') {
+          const { stops = [], each } = part.open;
+          if (stops.length === 2) edits.push([stops[0].at + 1, stops[1].prev === stops[0] ? `${CHECK},true` : `${CHECK},`]);
+          else if (each) edits.push([each.at + 2, `(${CHECK},`], [at, ')']);
+        }
+      }
+      if (text !== '{') return;
+      if (classes.includes(inside)) {
+        classes.length = classes.lastIndexOf(inside);
+        return;
+      }
+      const isBody = prev && (prev.text === '=>' ||
+        (prev.text === ')' && prev.open && !/^(?:if|for|while|switch|with|catch)$/.test(headOf(prev.open))));
+      if (!isBody) return;
+      let next = i + 1;
+      while (/^(?:space|comment)$/.test(parts[next].type)) next += 1;
+      if (parts[next].type !== 'string') edits.push([at + 1, `${CHECK};`]); // 'use strict' has to stay first
+    });
+    if (edits.broken) return code;
+
+    let out = '';
+    let done = 0;
+    for (const [at, text] of edits.sort((a, b) => a[0] - b[0])) {
+      out += code.slice(done, at) + text;
+      done = at;
+    }
+    return out + code.slice(done);
+  }
+
+  // The same for the scripts inside an HTML page
+  function addBrakesToHtml(html) {
+    return html.replace(/(<script\b([^>]*)>)([^]*?)(?=<\/script)/gi, (all, tag, attrs, code) => {
+      const isJs = !/\ssrc\s*=/i.test(attrs) && !/\stype\s*=\s*["']?(?!["'\s>]|module\b|(?:text|application)\/(?:java|ecma)script\b)/i.test(attrs);
+      return isJs ? tag + addBrakes(code) : all;
+    });
+  }
+
   /* -------------------------------------------------- React runner */
 
-  function reactRunner(source, lang) {
+  function reactRunner(source, lang, addBrakes) {
     // React's production build reports mistakes by number. These are the common ones.
     const REACT_ERRORS = {
       31: 'Objects are not valid as a React child (found: %s). If you meant to render a collection of children, use an array instead.',
@@ -764,7 +1036,7 @@
 
     let code;
     try {
-      code = compile();
+      code = addBrakes ? addBrakes(compile()) : compile();
     } catch (error) {
       const reason = String(error.message).replace(/^\/?snippet\.[jt]sx: /, '');
       showProblem(SYNTAX_ERROR, reason);
@@ -826,7 +1098,7 @@
   // Its own source is stored as a string, so it takes up a single line and the line numbers
   // of an HTML page stay right. With every "<" escaped, nothing in it can end the tag early.
   const CONSOLE_SHIM = (() => {
-    const js = `(() => {${CONSOLE_TOOLS}\n${captureConsole}\ncaptureConsole();})();\n//# sourceURL=venice-sandbox.js`;
+    const js = `(() => {${CONSOLE_TOOLS}\n${installBrake}\n${captureConsole}\ninstallBrake();\ncaptureConsole();})();\n//# sourceURL=venice-sandbox.js`;
     const text = JSON.stringify(js).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
     return `<script>{const s=document.createElement('script');s.text=${text};document.documentElement.append(s);s.remove()}<\/script>`;
   })();
@@ -872,6 +1144,7 @@
   }
 
   function buildNodeCliDoc(code, withShim) {
+    const program = rewriteNodeCliImports(code);
     const readyPing = withShim
       ? "try { parent.postMessage({ __vcs: 1, type: 'ready', level: 'info', args: [] }, '*'); } catch (e) {}"
       : '';
@@ -1016,6 +1289,8 @@
   }
 
   ${CONSOLE_TOOLS}
+  ${installBrake}
+  installBrake();
 
   function makeEmitter() {
     var map = {};
@@ -1321,7 +1596,7 @@
 })();
 //# sourceURL=venice-sandbox.js
 <\/script>
-${sourceTag(rewriteNodeCliImports(code))}
+${sourceTag(withShim ? addBrakes(program) : program)}
 <script>
 ${readSource}
 ${runSnippet}
@@ -1335,14 +1610,17 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
   function buildDoc(block, withShim) {
     const { code, kind } = block;
     if (!kind) return null;
+    // Saved files keep the code exactly as it was written.
+    const script = withShim ? addBrakes : (js) => js;
 
     if (kind === 'html') {
+      const page = withShim ? addBrakesToHtml(code) : code;
       const tw = looksTailwind(code) && !/cdn\.tailwindcss\.com/i.test(code) ? TAILWIND_CDN : '';
       const isFull = /<html[\s>]/i.test(code) || /<!doctype\s+html/i.test(code);
-      if (isFull) return injectIntoHead(code, `${withShim ? CONSOLE_SHIM : ''}${tw}`);
+      if (isFull) return injectIntoHead(page, `${withShim ? CONSOLE_SHIM : ''}${tw}`);
       return frameDoc(
         `${tw}<style>html,body{margin:0}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}</style>`,
-        code,
+        page,
         withShim
       );
     }
@@ -1362,9 +1640,10 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     if (kind === 'jsx') {
       const tw = looksTailwind(code) ? TAILWIND_CDN : '';
       const lang = block.lang === 'ts' ? 'tsx' : block.lang;
+      const brakes = withShim ? `(() => {${splitJs}\n${addBrakes}\nreturn addBrakes;})()` : 'null';
       return frameDoc(
         `${REACT_CDN}${tw}<style>html,body{margin:0}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}</style>`,
-        `<div id="root"></div>${sourceTag(code)}\n<script>\n(${reactRunner})((${readSource})(), ${JSON.stringify(lang)});\n//# sourceURL=venice-sandbox.js\n<\/script>`,
+        `<div id="root"></div>${sourceTag(code)}\n<script>\n(${reactRunner})((${readSource})(), ${JSON.stringify(lang)}, ${brakes});\n//# sourceURL=venice-sandbox.js\n<\/script>`,
         withShim
       );
     }
@@ -1373,7 +1652,7 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
       const targetId = /#root|['"]root['"]/.test(code) ? 'root' : 'app';
       return frameDoc(
         '<style>html,body{margin:0}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}</style>',
-        `<div id="${targetId}"></div>${sourceTag(code)}\n<script>\n${readSource}\n${runSnippet}\nrunSnippet('', '');\n//# sourceURL=venice-sandbox.js\n<\/script>`,
+        `<div id="${targetId}"></div>${sourceTag(script(code))}\n<script>\n${readSource}\n${runSnippet}\nrunSnippet('', '');\n//# sourceURL=venice-sandbox.js\n<\/script>`,
         withShim
       );
     }
@@ -1382,7 +1661,7 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
       // This page needs the console code even in a saved file: the output is all it shows.
       return frameDoc(
         '<style>html,body{margin:0;background:#0d0f15;color:#d6dcf0}pre{margin:0;padding:14px;font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}</style>',
-        `<pre id="__vc_out"></pre>${sourceTag(code)}\n<script>\n(${consolePage})();\n${readSource}\n${runSnippet}\nrunSnippet('__vcsRun(async function () {', '});');\n//# sourceURL=venice-sandbox.js\n<\/script>`,
+        `<pre id="__vc_out"></pre>${sourceTag(script(code))}\n<script>\n(${consolePage})();\n${readSource}\n${runSnippet}\nrunSnippet('__vcsRun(async function () {', '});');\n//# sourceURL=venice-sandbox.js\n<\/script>`,
         true
       );
     }
@@ -1517,6 +1796,7 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
   const elConsole = shadow.getElementById('console');
 
   let blocks = [];
+  let known = new Map();
   let activeIndex = -1;
   let loadedIndex = -1;
   let loadedCode = '';
@@ -1575,26 +1855,25 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
     }
   });
 
+  function readBlock(codeEl, pre, code) {
+    const lang = detectLang(codeEl, pre, code);
+    const kind = previewKindFor(lang, code);
+    return { lang, kind, whole: looksWhole(code, kind), code, title: titleFor(code, lang), lines: code.split('\n').length };
+  }
+
   function scanBlocks() {
-    const pres = Array.from(document.querySelectorAll('pre'));
-    const found = [];
-    for (const pre of pres) {
+    const found = new Map(); // keeps what is known about blocks that haven't changed
+    blocks = [];
+    for (const pre of document.querySelectorAll('pre')) {
       const codeEl = pre.querySelector('code') || pre;
       const code = (codeEl.textContent || '').replace(/\r\n/g, '\n');
       if (code.trim().length < 10) continue;
-      const lang = detectLang(codeEl, pre, code);
-      const kind = previewKindFor(lang, code);
-      found.push({
-        lang,
-        kind,
-        whole: looksWhole(code, kind),
-        code,
-        title: titleFor(code, lang),
-        lines: code.split('\n').length,
-      });
+      const key = `${labelOf(codeEl, pre)}\n${code}`;
+      found.set(key, known.get(key) || readBlock(codeEl, pre, code));
+      blocks.push(found.get(key));
     }
-    blocks = found;
-    const count = found.filter((b) => b.whole).length || found.length;
+    known = found;
+    const count = blocks.filter((b) => b.whole).length || blocks.length;
     elLauncher.textContent = count ? `◈ Sandbox (${count})` : '◈ Sandbox';
     refreshSelect();
     placeLauncher();

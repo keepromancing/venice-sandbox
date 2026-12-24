@@ -19,6 +19,7 @@ Tap the update icon next to the script in Violentmonkey, or open the link again.
 
 Open one of these links and install it over the current one. It stays on that version until you open the main link again.
 
+- [1.2.2](https://raw.githubusercontent.com/keepromancing/venice-sandbox/7d63b7893dacc9af9158f30368081eda9f88c392/venice-sandbox.user.js)
 - [1.2.1](https://raw.githubusercontent.com/keepromancing/venice-sandbox/fe5f82740ea4a8b37de7238266e2da8f6d4e8612/venice-sandbox.user.js)
 - [1.2.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/e4df2c00222c59048f8acf4baddca6b82bf0640c/venice-sandbox.user.js)
 
@@ -36,7 +37,7 @@ Other packages, and code split over several files, won't run. The preview says s
 - Previews run in a locked-down frame. They can't read the Venice page, your account or its stored data.
 - Previews can reach the internet.
 - React previews download React and Babel from unpkg.com, and Tailwind from cdn.tailwindcss.com.
-- In Firefox, an endless loop in a preview freezes the whole Venice tab. In Chrome on a computer it only freezes the preview.
+- If a preview gets stuck, for example in an endless loop, it asks after five seconds whether to keep running. In Firefox the whole Venice tab waits until then. This doesn't cover one-line recursive functions, web workers, or pages that bring their own Babel.
 
 ## Changing the script
 
