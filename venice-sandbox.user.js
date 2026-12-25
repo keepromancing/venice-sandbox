@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Venice Live Code Sandbox
 // @namespace    local.venice.sandbox
-// @version      1.6.1
+// @version      1.7.0
 // @description  Sandboxed live preview drawer (including interactive Node CLI terminal) for code blocks on venice.ai
 // @match        https://venice.ai/*
 // @match        https://*.venice.ai/*
@@ -2955,6 +2955,7 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
   // The page that opens them. It's app/ in the repository of this script.
   const PLAYER = 'https://keepromancing.github.io/venice-sandbox/app/';
   const MAX_SHARED = 200000; // letters of code
+  const LONG_LINK = 2000; // Discord doesn't take longer messages
 
   // What goes into a link: an answer with all files of a program and their names. Read again, that
   // gives the same program. What was added to a file later goes into that file.
@@ -3487,6 +3488,8 @@ export function getWinner(board) {
     padding: 7px 10px; background: #2b2110; border-bottom: 1px solid #574218;
     color: #ffd68a; font-size: 12px; line-height: 1.4; flex: 0 0 auto;
   }
+  #choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  #choice .btn { padding: 6px 10px; line-height: 1.4; text-decoration: none; }
   .body { position: relative; flex: 1 1 auto; min-height: 0; background: #fff; }
   iframe { width: 100%; height: 100%; border: 0; display: block; background: #fff; }
   pre {
@@ -3529,6 +3532,11 @@ export function getWinner(board) {
     <button class="btn" id="btn-close" title="Close">✕</button>
   </div>
   <div class="notice" id="notice" hidden></div>
+  <div class="notice" id="choice" hidden>
+    <span id="length"></span>
+    <button class="btn" id="btn-long">Share it anyway</button>
+    <a class="btn" id="btn-short" target="_blank" rel="noopener">Make it short</a>
+  </div>
   <div class="body">
     <iframe id="frame" sandbox="allow-scripts allow-modals allow-forms allow-downloads allow-popups" hidden></iframe>
     <pre id="code" hidden></pre>
@@ -3551,6 +3559,9 @@ export function getWinner(board) {
   const elClose = shadow.getElementById('btn-close');
   const FULL_KEY = 'venice-sandbox-full';
   const elNotice = shadow.getElementById('notice');
+  const elChoice = shadow.getElementById('choice');
+  const elLong = shadow.getElementById('btn-long');
+  const elShort = shadow.getElementById('btn-short');
   let elFrame = shadow.getElementById('frame');
   const elCode = shadow.getElementById('code');
   const elEmpty = shadow.getElementById('empty');
@@ -3841,6 +3852,7 @@ export function getWinner(board) {
   }
 
   function renderActive(forceReload) {
+    if (forceReload) elChoice.hidden = true; // it was about another program, or an older version
     const item = itemFor(activeId);
     if (!item) {
       elEmpty.hidden = false;
@@ -3976,25 +3988,48 @@ export function getWinner(board) {
     }
   }
 
-  // The program is behind the # of the link, the part of an address that browsers keep to themselves.
-  elShare.addEventListener('click', async () => {
-    const item = itemFor(activeId);
-    if (!item) return;
-    if (item.code.length > MAX_SHARED) {
-      showNotice('This program is too big for a link. Use "Save .html" and send the file.');
-      return;
-    }
-    const url = `${PLAYER}#${pack(answerWith(item))}`;
-    if (navigator.share && window.matchMedia('(pointer: coarse)').matches) { // the menu that phones have for this
+  // Phones have a menu for links. Computers copy them.
+  async function send(title, url, button, label) {
+    if (navigator.share && window.matchMedia('(pointer: coarse)').matches) {
       try {
-        await navigator.share({ title: item.title, url });
+        await navigator.share({ title, url });
         return;
       } catch (error) {
         if (error.name === 'AbortError') return; // closed without a choice
       }
     }
-    copy(url, elShare, 'Share', 'Link copied');
+    copy(url, button, label, 'Link copied');
+  }
+
+  // The program is behind the # of the link, the part of an address that browsers keep to themselves.
+  elShare.addEventListener('click', () => {
+    const item = itemFor(activeId);
+    const isAsking = !elChoice.hidden;
+    elChoice.hidden = true;
+    if (!item || isAsking) return; // a second tap takes the question away
+    if (item.code.length > MAX_SHARED) {
+      showNotice('This program is too big for a link. Use "Save .html" and send the file.');
+      return;
+    }
+    const text = answerWith(item);
+    const given = host.link && host.link.text === text && host.link.url; // came with a link: that's passed on
+    const packed = given ? '' : pack(text);
+    const url = given || `${PLAYER}#${packed}`;
+    const share = () => {
+      elChoice.hidden = true;
+      send(item.title, url, elShare, 'Share');
+    };
+    if (given || url.length <= LONG_LINK) {
+      share();
+      return;
+    }
+    shadow.getElementById('length').textContent = `This link has ${url.length.toLocaleString()} characters. Some apps can't take that many.`;
+    elLong.onclick = share;
+    elShort.href = `${PLAYER}?short=${encodeURIComponent(item.title)}#${packed}`;
+    elChoice.hidden = false;
   });
+
+  elShort.addEventListener('click', () => { elChoice.hidden = true; });
 
   elCopy.addEventListener('click', () => {
     if (itemFor(activeId)) copy(itemFor(activeId).code, elCopy, 'Copy');
@@ -4020,7 +4055,7 @@ export function getWinner(board) {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   });
 
-  host.unpack = unpack; // for the page in app/
+  Object.assign(host, { unpack, copy, send }); // for the page in app/, which also sets host.link
 
   function mount() {
     document.body.appendChild(host);

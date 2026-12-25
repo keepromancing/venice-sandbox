@@ -22,9 +22,11 @@
   main { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 20px 16px 72px; }
   main > * { max-width: 680px; margin-inline: auto; }
   h1 { margin: 12px auto 16px; font-size: 26px; line-height: 1.2; }
-  #start ol { padding-left: 22px; }
-  #start li { margin: 8px 0; }
-  #start p, #theirs p { color: #aab2c5; font-size: 14px; }
+  ol { padding-left: 22px; }
+  li { margin: 8px 0; }
+  a { color: #b8a6ff; }
+  .small, #theirs p { color: #aab2c5; font-size: 14px; }
+  .address { font-weight: 600; overflow-wrap: anywhere; }
   article { margin-bottom: 16px; border: 1px solid #2a3040; border-radius: 12px; background: #14171f; overflow: hidden; }
   article header { display: flex; align-items: center; justify-content: space-between; padding: 8px 8px 8px 14px; background: #1d212e; font-weight: 600; font-size: 14px; }
   .prose { padding: 4px 14px 10px; font-size: 14px; }
@@ -37,7 +39,7 @@
   footer > * { max-width: 680px; margin-inline: auto; }
   #says { margin-bottom: 8px; color: #ffd68a; font-size: 14px; }
   #says:empty { display: none; }
-  textarea {
+  textarea, input {
     display: block; width: 100%; height: 42px; margin-bottom: 8px; padding: 8px 12px; resize: none; overflow: hidden;
     border: 1px solid #313849; border-radius: 10px; background: #0f1216; color: inherit; font: inherit;
   }
@@ -46,9 +48,9 @@
     min-height: 44px; padding: 8px 14px; border: 1px solid #313849; border-radius: 10px;
     background: #1d212e; color: #e9ecf4; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer;
   }
-  .button { display: block; text-align: center; text-decoration: none; }
+  .button { display: flex; align-items: center; justify-content: center; text-decoration: none; }
   #theirs p { margin: 0 0 8px; line-height: 1.4; }
-  #paste { flex: 1 1 auto; border: 0; background: linear-gradient(180deg, #7a59f0, #6b4ce6); color: #fff; }
+  .main { flex: 1 1 auto; border: 0; background: linear-gradient(180deg, #7a59f0, #6b4ce6); color: #fff; }
   article button { min-height: 36px; padding: 4px 10px; font-size: 13px; }
   :focus-visible { outline: 2px solid #b8a6ff; outline-offset: 2px; }
   /* On a large screen, the code goes next to the panel, not under it. */
@@ -59,6 +61,25 @@
 </head>
 <body>
 <main>
+  <section id="naming" hidden>
+    <h1>Make it short</h1>
+    <label for="word">Name</label>
+    <input id="word" autocomplete="off" autocapitalize="none" spellcheck="false">
+    <p class="address" id="address"></p>
+    <ol>
+      <li class="long">Tap <strong>Copy program</strong>. It's too long to be filled in for you.</li>
+      <li class="long">Tap <strong>Save on GitHub</strong>. There, hold the big empty box and choose <strong>Paste</strong>.</li>
+      <li class="fits">Tap <strong>Save on GitHub</strong>. The name and the program are filled in there.</li>
+      <li>Tap <strong>Commit changes</strong> there, and once more in the window that opens.</li>
+      <li>Come back here to share the link.</li>
+    </ol>
+    <p class="small">You need to be signed in to GitHub as <strong>keepromancing</strong>. Everyone can see what's saved there, and names are easy to guess. If it's private, share the long link instead.</p>
+  </section>
+  <section id="ready" hidden>
+    <h1>Your link is ready</h1>
+    <p><a class="address" id="link"></a></p>
+    <p class="small">To delete it later, open <a id="file">the saved program on GitHub</a> and choose <strong>Delete file</strong> in its ⋯ menu.</p>
+  </section>
   <section id="start">
     <h1>See AI code run</h1>
     <ol>
@@ -66,7 +87,7 @@
       <li>Come back here and tap <strong>Paste answer</strong>.</li>
       <li>Did a later answer change something? Paste that one, too. Files that didn't change stay as they were.</li>
     </ol>
-    <p>What you paste stays on this device. It isn't uploaded. The code that runs can reach the internet, like on any web page.</p>
+    <p class="small">What you paste stays on this device. It isn't uploaded. The code that runs can reach the internet, like on any web page.</p>
   </section>
   <h1 id="name" hidden></h1>
   <div id="answers"></div>
@@ -76,9 +97,14 @@
   <div id="own">
     <textarea id="box" aria-label="Paste an answer here" placeholder="Or hold here and choose Paste" autocomplete="off" spellcheck="false"></textarea>
     <div class="row">
-      <button id="paste">Paste answer</button>
+      <button class="main" id="paste">Paste answer</button>
       <button id="clear" hidden>Start over</button>
     </div>
+  </div>
+  <div class="row">
+    <button id="copy" hidden>Copy program</button>
+    <a class="button main" id="save" target="_blank" rel="noopener" hidden>Save on GitHub</a>
+    <button class="main" id="send" hidden>Share the link</button>
   </div>
   <div id="theirs" hidden>
     <p>Someone sent you this program as a link. It can't see anything else on your device, but never type a password into it.</p>
@@ -87,14 +113,18 @@
 </footer>
 <!-- The same script that runs on Venice. It finds the code on this page and shows the panel. With its
      version in the address, browsers can't put an old one into a new page. -->
-<script src="../venice-sandbox.user.js?v=1.6.1"></script>
+<script src="../venice-sandbox.user.js?v=1.7.0"></script>
 <script>
 (() => {
   'use strict';
 
   const KEY = 'pasted-answers';
+  const REPO = 'keepromancing/venice-sandbox'; // where programs with short links are, in app/programs/
+  const LONG_NAME = 40;
+  const LONG_FORM = 7500; // GitHub doesn't open much longer addresses
   const get = (id) => document.getElementById(id);
-  const panel = (id) => get('venice-sandbox-host').shadowRoot.getElementById(id);
+  const host = get('venice-sandbox-host');
+  const panel = (id) => host.shadowRoot.getElementById(id);
   let answers = [];
   try { answers = JSON.parse(localStorage.getItem(KEY)) || []; } catch { /* start with nothing */ }
 
@@ -228,22 +258,146 @@
     if (!panel('panel').hidden) panel('btn-close').click();
   });
 
-  // A link has a whole program behind the #. It's shown on its own, and never mixed with the
-  // answers that were pasted in here.
-  window.addEventListener('hashchange', () => location.reload());
-  const shared = location.hash.length > 1 && get('venice-sandbox-host').unpack(location.hash.slice(1));
-  draw(shared);
-  if (shared) {
-    get('own').hidden = true;
+  // A link has a whole program behind the #, or the name of one that was saved.
+  const linkTo = (hash) => `${location.origin}${location.pathname}#${hash}`;
+  const withoutStart = (link) => link.replace('https://', '');
+  const nameFrom = (text) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').slice(0, LONG_NAME).replace(/^-|-$/g, '') || 'program';
+
+  // What was saved under a name, or nothing. This site needs a minute or two to have a new file.
+  // GitHub's own copy is there right away.
+  async function saved(name) {
+    const file = `programs/${name}.txt`;
+    let response = await fetch(file);
+    if (!response.ok) response = await fetch(`https://raw.githubusercontent.com/${REPO}/main/app/${file}`);
+    return response.ok ? (await response.text()).trim() : '';
+  }
+
+  // Shows the program of a link on its own. It's never mixed with the answers that were pasted in here.
+  async function openLink(hash) {
+    let text = host.unpack(hash);
+    if (text === null && hash.length <= LONG_NAME) {
+      hash = nameFrom(hash);
+      say('Loading the program…');
+      text = host.unpack(await saved(hash).catch(() => { throw new Error("The program couldn't be loaded. Is there a connection?"); }));
+      if (text === null) throw new Error(`There's no program called "${hash}". If it was saved just now, try again in a minute.`);
+    }
+    if (text === null) throw new Error("A part of this link is missing. Some apps cut long ones off. Ask for it by email, or for the file from \"Save .html\".");
+    say('');
+    host.link = { text, url: linkTo(hash) };
     get('theirs').hidden = false;
+    draw(text);
     run();
     const name = panel('select').selectedOptions[0].textContent.replace(/^.*?\] | \(\d+L\)$/g, '');
     document.title = `${name} – Code Sandbox`;
     get('name').textContent = name;
     get('name').hidden = false;
-  } else if (shared === null) {
-    say("A part of this link is missing. Some apps cut long ones off. Ask for it by email, or for the file from \"Save .html\".");
   }
+
+  // The one that Git has for a file with this text
+  async function fingerprint(text) {
+    const bytes = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(`blob ${text.length}\0${text}`));
+    return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  // Saves a program under a name, so that its link gets short. GitHub's own form for new files does
+  // that, and only for the owner of the repository. This fills it in, and waits for the file.
+  async function makeShort(title, packed) {
+    const name = () => nameFrom(get('word').value);
+    const prints = await Promise.all([packed, `${packed}\n`].map(fingerprint));
+    let taken = [];
+    let isSaving = false;
+    let timer = 0;
+
+    function show() {
+      const form = `https://github.com/${REPO}/new/main?filename=app/programs/${name()}.txt`;
+      const fits = form.length + packed.length < LONG_FORM;
+      const isTaken = taken.includes(name());
+      get('address').textContent = withoutStart(linkTo(name()));
+      get('save').href = fits ? `${form}&value=${packed}` : form;
+      get('save').hidden = isTaken;
+      get('copy').hidden = isTaken || fits;
+      document.querySelectorAll('.long').forEach((step) => { step.hidden = fits; });
+      document.querySelectorAll('.fits').forEach((step) => { step.hidden = !fits; });
+      if (isTaken) say('Another program has this name.');
+      else say(isSaving ? "Waiting for GitHub. This goes on by itself once it's saved." : '');
+    }
+
+    function finish(done) {
+      const link = linkTo(done);
+      isSaving = false;
+      for (const id of ['naming', 'copy', 'save']) get(id).hidden = true;
+      for (const id of ['ready', 'send']) get(id).hidden = false;
+      get('link').href = link;
+      get('link').textContent = withoutStart(link);
+      get('file').href = `https://github.com/${REPO}/blob/main/app/programs/${done}.txt`;
+      get('send').addEventListener('click', () => host.send(title, link, get('send'), 'Share the link'));
+      say('');
+    }
+
+    // The name that the program has on GitHub. The list of files there has a fingerprint of each.
+    // Only trying a name isn't as good: if it isn't there yet, GitHub remembers that for a minute.
+    async function find() {
+      const response = await fetch(`https://api.github.com/repos/${REPO}/contents/app/programs`, { cache: 'no-cache' }).catch(() => ({}));
+      if (response.status === 404) return ''; // no program was ever saved
+      if (!response.ok) return isSaving ? name() : ''; // GitHub was asked too often in this hour
+      const files = await response.json();
+      const same = files.find(({ sha }) => prints.includes(sha));
+      taken = files.filter((file) => file !== same).map((file) => file.name.replace('.txt', ''));
+      return same ? same.name.replace('.txt', '') : '';
+    }
+
+    // Goes on until the program is there, as long as somebody is looking
+    async function wait(pause) {
+      clearTimeout(timer);
+      if (!isSaving || document.hidden) return;
+      const found = await find();
+      const isThere = found && await saved(found).catch(() => '') === packed;
+      if (isThere && isSaving) finish(found);
+      clearTimeout(timer);
+      if (isSaving) timer = setTimeout(wait, pause, pause * 2);
+    }
+
+    document.title = 'Make it short – Code Sandbox';
+    get('naming').hidden = false;
+    get('word').value = nameFrom(title);
+    show();
+    get('word').addEventListener('input', show);
+    get('copy').addEventListener('click', () => host.copy(packed, get('copy'), 'Copy program'));
+    get('save').addEventListener('click', () => {
+      isSaving = true;
+      show();
+      clearTimeout(timer);
+      timer = setTimeout(wait, 5000, 5000); // or as soon as somebody comes back from GitHub
+    });
+    document.addEventListener('visibilitychange', () => wait(5000));
+
+    const found = await find();
+    if (found) { // it was saved before
+      get('word').value = found;
+      isSaving = true;
+    } else {
+      const start = name().slice(0, LONG_NAME - 4);
+      for (let i = 2; taken.includes(name()); i += 1) get('word').value = `${start}-${i}`;
+    }
+    show();
+    wait(5000);
+  }
+
+  window.addEventListener('hashchange', () => location.reload());
+  const hash = location.hash.slice(1);
+  const title = new URLSearchParams(location.search).get('short');
+  if (hash) {
+    for (const part of [get('start'), get('own'), panel('launcher')]) part.hidden = true;
+    if (title !== null && host.unpack(hash) !== null) makeShort(title, hash);
+    else {
+      openLink(hash).catch(({ message }) => {
+        get('own').hidden = false;
+        draw();
+        say(message);
+      });
+    }
+  } else draw();
 
   // sw.js keeps the page working without a connection, and hands over what other apps share.
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { /* it works without */ });

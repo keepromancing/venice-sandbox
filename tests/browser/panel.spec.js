@@ -161,6 +161,29 @@ test.describe('sharing a program', () => {
     expect(await venice.copied('btn-share', 'Link copied')).toContain(PLAYER);
   });
 
+  test('a long link can be made short first', async ({ venice }) => {
+    await venice.openChat([...answersOf('drafts-first').answers, 'Something small:\n\n```html\n<p>Short</p>\n```']);
+    const [small, game] = await venice.ready();
+    await venice.ui('select').selectOption({ label: game });
+    await venice.ui('btn-share').click();
+    const short = new URL(await venice.ui('btn-short').getAttribute('href'));
+    const long = await venice.copied('btn-long', 'Share it anyway');
+    expect(long.length).toBeGreaterThan(2000);
+    expect(unpack(long.slice(PLAYER.length)).match(/^```\w+:.*$/gm)).toHaveLength(7);
+    await expect(venice.ui('choice')).toBeHidden();
+    // The other way goes to the page, with the same program.
+    expect([short.href.split('?')[0], short.searchParams.get('short'), short.hash]).toEqual([PLAYER.slice(0, -1), 'Tic-Tac-Toe', new URL(long).hash]);
+    // Another tap takes the question away, and so does another program.
+    await venice.ui('btn-share').click();
+    await expect(venice.ui('choice')).toHaveText(new RegExp(`This link has ${long.length.toLocaleString('en')} characters.`));
+    await venice.ui('btn-share').click();
+    await expect(venice.ui('choice')).toBeHidden();
+    await venice.ui('btn-share').click();
+    await venice.ui('select').selectOption({ label: small });
+    await expect(venice.ui('choice')).toBeHidden();
+    expect((await venice.copied('btn-share', 'Link copied')).length).toBeLessThan(200);
+  });
+
   test('only what can run has a link, if it is not too big', async ({ venice }) => {
     await venice.open([{ label: 'python', code: "print('hello there')" }, { label: 'html', code: `<p>Long</p><!-- ${'x'.repeat(200000)} -->` }]);
     await venice.ui('btn-share').click();
