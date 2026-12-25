@@ -82,6 +82,19 @@ test.describe('a later answer with pieces of files', () => {
     expect(newest([react, rule, rule.replace('red', 'blue')])).toBe('2 3 4 5 6 7 9+ 10+');
   });
 
+  test('more lines for an index file go behind the old ones', () => {
+    const { answers } = chat('add-to-index');
+    const [old, line] = answers.map((answer) => codeOf(answer, 'index.ts').split('\n')).map((lines) => lines.filter((text) => !text.startsWith('//')).join('\n'));
+    const indexWith = (lines) => find(blocksOf([answers[0], answers[1].replace(/\/\/ \.\.\.existing exports\n.*/, () => lines)])).pop().files.find(({ name }) => /index/.test(name)).code;
+    const [first] = old.split('\n');
+    expect(indexWith(line)).toBe(`${old}\n${line}`);
+    expect(indexWith(`// ...existing exports\n${line}`)).toBe(`${old}\n${line}`);
+    expect(indexWith(`${first}\n${line}`)).toBe(`${old}\n${line}`);
+    expect(indexWith("export {\n  default as Scoreboard,\n} from './Scoreboard';")).toBe(`${old}\nexport {\n  default as Scoreboard,\n} from './Scoreboard';`);
+    // Complete ones replace it, also if a line has changed.
+    for (const all of [`${line}\n${old}`, `${old.replace('./Board', './board/Board')}\n${line}`]) expect(indexWith(all)).toBe(all);
+  });
+
   test('another look replaces the old one', () => {
     const renamed = (name) => `**${name}**\n\`\`\`${name.split('.').pop()}\n${codeOf(react, name.split('/').pop()).replace(/\b(board|square|game|status)\b(?=["\s{])/g, 'neon-$1')}\n\`\`\``;
     expect(newest([react, ['src/App.jsx', 'src/components/Board.jsx', 'src/components/Square.jsx', 'src/App.css'].map(renamed).join('\n\n')])).toBe('2 6 9 10 11 12');

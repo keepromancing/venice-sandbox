@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Venice Live Code Sandbox
 // @namespace    local.venice.sandbox
-// @version      1.6.0
+// @version      1.7.0
 // @description  Sandboxed live preview drawer (including interactive Node CLI terminal) for code blocks on venice.ai
 // @match        https://venice.ai/*
 // @match        https://*.venice.ai/*
@@ -635,7 +635,7 @@
   // Models save themselves some typing: "// ... rest of the code stays the same", "const LINES = [...]".
   // A function with nothing but "// ..." in it is only an example, though.
   function looksCut(code) {
-    const says = /(?:\/\/|\/\*|<!--)[\s*.…]*(?:the |your |all )?(?:rest|remaining|existing|previous|other)\b[^\n]{0,50}\b(?:code|unchanged|same|here|before|stays?|remains?|functions?|styles?|rules|imports|logic|components?|handlers?|markup|content)\b/i;
+    const says = /(?:\/\/|\/\*|<!--)[\s*.…]*(?:the |your |all )?(?:(?:rest|remaining|existing|previous|other)\b[^\n]{0,50}\b(?:code|unchanged|same|here|before|stays?|remains?|functions?|styles?|rules|imports|logic|components?|handlers?|markup|content)|(?:rest|remaining|existing|previous)\b[^\n]{0,50}\bexports)\b/i;
     const cuts = Array.from(code.matchAll(/(\S?)\s*(?:\/\/|\{?\/\*|<!--)[ *]*(?:\.{3}|…)[ *]*(?:\*\/\}?|-->)?[ \t]*(?:\n\s*(\S)|$)/g));
     return says.test(code) || cuts.some(([, before, after]) => !(before === '{' && after === '}'));
   }
@@ -702,6 +702,21 @@
     }
     const alike = share(old.rows, file.rows);
     return kept >= 0.6 && (old.role === 'style' || alike >= (old.marks.size > 1 ? 0.4 : 0.6));
+  }
+
+  // Whether a script only passes on what's in other files, like most that are called index.ts
+  const passesOn = (file) => file.role === 'script' && file.hasExports && file.needs.length > 0 && !file.declared.size && !file.acts;
+
+  // More lines for such a file go behind the old ones, and the two are complete. Returns nothing if
+  // the file is a new version already, with most of the names that the old one has to offer. In
+  // doubt it isn't: a missing name can break the program, and one too many does no harm.
+  function addTo(old, file) {
+    const offers = ({ gives, hasMain, needs }) => new Set([...gives, ...(hasMain ? ['default'] : []), ...needs.filter(({ names }) => names[0] === '*').map(({ path }) => `* from ${path}`)].filter((name) => name !== '*'));
+    if (replaces(file, old) && share(offers(old), offers(file)) > 0.5) return '';
+    const isKnown = (line) => /^(?:import|export)\b.*['"];?$/.test(line) && old.rows.has(line);
+    const more = file.code.split('\n').filter((line) => !isKnown(line.trim()) && !looksCut(line)).join('\n').trim();
+    const isNew = share(offers(readScript(more)), offers(old)) === 0;
+    return more && isNew ? `${old.code.trimEnd()}\n${more}` : '';
   }
 
   // Whether a file is only a part of a longer one, like the lines that an explanation quotes
@@ -874,6 +889,15 @@
   // project as it was before, and then in all earlier answers.
   function assemble({ pages = [], start = null }, base, { own, beside, before, isTaken }) {
     const old = base ? base.files : [];
+    const completed = (file) => {
+      if (!passesOn(file)) return file;
+      const known = old.filter(passesOn);
+      const before = file.name ? byName(known.filter((one) => isSameFile(one.name, file.name)), file.name, 'script', file) : known.length === 1 && known[0];
+      const code = before && addTo(before, file);
+      return code ? { ...file, ...readFile(file.lang, code, [], file.name || before.name), code, isPart: false } : file;
+    };
+    own = own.map(completed);
+    beside = beside.map(completed);
     // Lines to change in a script that the project already has can't be put in. It stays as it was.
     const isLeftOut = (file) => file.name && old.some((one) => one.at !== file.at && isSameFile(one.name, file.name) && lacksExports(file, one));
     const news = [own, beside].map((list) => list.filter((file) => !isLeftOut(file)));
@@ -1109,8 +1133,7 @@
     if (start) {
       startWith(start);
       // An index.ts that only passes on what's in the project is a part of it, even if nothing asks for it.
-      const isIndex = (file) => file.role === 'script' && !file.isPart && file.hasExports && !file.declared.size && !file.acts && file.needs.length > 0;
-      if (used.size > 1) [...own, ...old].filter(isIndex).forEach((file) => {
+      if (used.size > 1) [...own, ...old].filter((file) => passesOn(file) && !file.isPart).forEach((file) => {
         const there = [...used.values()];
         const targets = file.needs.map((need) => need.local && byName(there, need.path, 'script', file));
         if (!targets.every(Boolean) || there.some(({ at, name }) => at === file.at || name === file.name)) return;
@@ -2932,6 +2955,7 @@ runSnippet('__vcsRun(async function (exports, require, module, __filename, __dir
   // The page that opens them. It's app/ in the repository of this script.
   const PLAYER = 'https://keepromancing.github.io/venice-sandbox/app/';
   const MAX_SHARED = 200000; // letters of code
+  const LONG_LINK = 2000; // Discord doesn't take longer messages
 
   // What goes into a link: an answer with all files of a program and their names. Read again, that
   // gives the same program. What was added to a file later goes into that file.
@@ -3464,6 +3488,8 @@ export function getWinner(board) {
     padding: 7px 10px; background: #2b2110; border-bottom: 1px solid #574218;
     color: #ffd68a; font-size: 12px; line-height: 1.4; flex: 0 0 auto;
   }
+  #choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  #choice .btn { padding: 6px 10px; line-height: 1.4; text-decoration: none; }
   .body { position: relative; flex: 1 1 auto; min-height: 0; background: #fff; }
   iframe { width: 100%; height: 100%; border: 0; display: block; background: #fff; }
   pre {
@@ -3506,6 +3532,11 @@ export function getWinner(board) {
     <button class="btn" id="btn-close" title="Close">✕</button>
   </div>
   <div class="notice" id="notice" hidden></div>
+  <div class="notice" id="choice" hidden>
+    <span id="length"></span>
+    <button class="btn" id="btn-long">Share it anyway</button>
+    <a class="btn" id="btn-short" target="_blank" rel="noopener">Make it short</a>
+  </div>
   <div class="body">
     <iframe id="frame" sandbox="allow-scripts allow-modals allow-forms allow-downloads allow-popups" hidden></iframe>
     <pre id="code" hidden></pre>
@@ -3528,6 +3559,9 @@ export function getWinner(board) {
   const elClose = shadow.getElementById('btn-close');
   const FULL_KEY = 'venice-sandbox-full';
   const elNotice = shadow.getElementById('notice');
+  const elChoice = shadow.getElementById('choice');
+  const elLong = shadow.getElementById('btn-long');
+  const elShort = shadow.getElementById('btn-short');
   let elFrame = shadow.getElementById('frame');
   const elCode = shadow.getElementById('code');
   const elEmpty = shadow.getElementById('empty');
@@ -3818,6 +3852,7 @@ export function getWinner(board) {
   }
 
   function renderActive(forceReload) {
+    if (forceReload) elChoice.hidden = true; // it was about another program, or an older version
     const item = itemFor(activeId);
     if (!item) {
       elEmpty.hidden = false;
@@ -3953,25 +3988,48 @@ export function getWinner(board) {
     }
   }
 
-  // The program is behind the # of the link, the part of an address that browsers keep to themselves.
-  elShare.addEventListener('click', async () => {
-    const item = itemFor(activeId);
-    if (!item) return;
-    if (item.code.length > MAX_SHARED) {
-      showNotice('This program is too big for a link. Use "Save .html" and send the file.');
-      return;
-    }
-    const url = `${PLAYER}#${pack(answerWith(item))}`;
-    if (navigator.share && window.matchMedia('(pointer: coarse)').matches) { // the menu that phones have for this
+  // Phones have a menu for links. Computers copy them.
+  async function send(title, url, button, label) {
+    if (navigator.share && window.matchMedia('(pointer: coarse)').matches) {
       try {
-        await navigator.share({ title: item.title, url });
+        await navigator.share({ title, url });
         return;
       } catch (error) {
         if (error.name === 'AbortError') return; // closed without a choice
       }
     }
-    copy(url, elShare, 'Share', 'Link copied');
+    copy(url, button, label, 'Link copied');
+  }
+
+  // The program is behind the # of the link, the part of an address that browsers keep to themselves.
+  elShare.addEventListener('click', () => {
+    const item = itemFor(activeId);
+    const isAsking = !elChoice.hidden;
+    elChoice.hidden = true;
+    if (!item || isAsking) return; // a second tap takes the question away
+    if (item.code.length > MAX_SHARED) {
+      showNotice('This program is too big for a link. Use "Save .html" and send the file.');
+      return;
+    }
+    const text = answerWith(item);
+    const given = host.link && host.link.text === text && host.link.url; // came with a link: that's passed on
+    const packed = given ? '' : pack(text);
+    const url = given || `${PLAYER}#${packed}`;
+    const share = () => {
+      elChoice.hidden = true;
+      send(item.title, url, elShare, 'Share');
+    };
+    if (given || url.length <= LONG_LINK) {
+      share();
+      return;
+    }
+    shadow.getElementById('length').textContent = `This link has ${url.length.toLocaleString()} characters. Some apps can't take that many.`;
+    elLong.onclick = share;
+    elShort.href = `${PLAYER}?short=${encodeURIComponent(item.title)}#${packed}`;
+    elChoice.hidden = false;
   });
+
+  elShort.addEventListener('click', () => { elChoice.hidden = true; });
 
   elCopy.addEventListener('click', () => {
     if (itemFor(activeId)) copy(itemFor(activeId).code, elCopy, 'Copy');
@@ -3997,7 +4055,7 @@ export function getWinner(board) {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   });
 
-  host.unpack = unpack; // for the page in app/
+  Object.assign(host, { unpack, copy, send }); // for the page in app/, which also sets host.link
 
   function mount() {
     document.body.appendChild(host);

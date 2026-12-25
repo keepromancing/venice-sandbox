@@ -3,6 +3,7 @@ name: Tests
 # Runs on GitHub's machines for every push, so nobody has to run the tests by hand.
 on:
   push:
+    paths-ignore: ['app/programs/**'] # programs that were saved for a short link
   workflow_dispatch:
 
 permissions:

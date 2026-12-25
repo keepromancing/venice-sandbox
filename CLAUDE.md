@@ -4,6 +4,8 @@
 
 `app/` is a page that runs that same file on answers that are pasted in, for apps where userscripts can't run. GitHub Pages serves it from `main`, so a merge is live there after a few minutes. It also opens the links from **Share**, which have a whole program behind the `#`. It has no previews of its own. It only puts answers on the page with the marks that the script looks for (`PAGE`), so keep those two in step. `.nojekyll` has to stay: without it, GitHub tries to build the sample chats and fails.
 
+Short links have the name of a program behind the `#`. The owner saves those programs on GitHub, straight on `main`, as `app/programs/NAME.txt` with the text that a long link has. **Never change, rename or delete these files**, because people have links to them. Pushes with nothing else in them don't start the tests.
+
 Everything else here tests these two.
 
 ## Tests run on GitHub, not by hand

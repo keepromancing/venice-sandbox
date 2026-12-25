@@ -21,6 +21,8 @@ Tap the update icon next to the script in Violentmonkey, or open the link again.
 
 Open one of these links and install it over the current one. It stays on that version until you open the main link again.
 
+- [1.6.1](https://raw.githubusercontent.com/keepromancing/venice-sandbox/c01492f7236aa00bc6d7f74e786c3ae44109699b/venice-sandbox.user.js)
+- [1.6.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/1bff460a7e529724543fb0ed63921f9f6d3fb6d0/venice-sandbox.user.js)
 - [1.5.1](https://raw.githubusercontent.com/keepromancing/venice-sandbox/80950163ee1c50514a7df5c5ea6fefdbfab8183e/venice-sandbox.user.js)
 - [1.5.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/d91de1e575d7645d86269673b098c411d2e57234/venice-sandbox.user.js)
 - [1.4.0](https://raw.githubusercontent.com/keepromancing/venice-sandbox/6261ef239f10719a5febd326b927e2165f1ae37e/venice-sandbox.user.js)
@@ -46,7 +48,13 @@ To get the page on your home screen, open it in Chrome and choose **Add to Home 
 
 - Nothing is uploaded. The program is in the link itself, behind the `#`, and browsers don't send that part to the server. Anybody who has the link can see the code.
 - A link stays the way it is. If you change the program, share it again.
-- Links get long: about 1,300 letters for a game with 170 lines, and 3,900 for one with 550. If an app cuts one off, the page says that a part is missing. Then send it by email, or send the file from **Save .html**.
+- Links get long: about 1,300 letters for a game with 170 lines, and 3,900 for one with 550. If an app cuts one off, the page says that a part is missing.
+
+When a link has more than 2,000 letters, **Share** also offers **Make it short**. The program is then saved in this repository, in `app/programs/`, and the link only has its name, like `keepromancing.github.io/venice-sandbox/app/#tic-tac-toe`. A page takes you to GitHub, where everything is filled in and you confirm it.
+
+- Only the owner of this repository can save programs in it.
+- Everybody can see what is saved there, and names are easy to guess. If a program is private, share the long link or the file from **Save .html**.
+- To delete a program, open its file on GitHub and choose **Delete file** in the â‹¯ menu. A few minutes later, its link stops working.
 
 ## What it can preview
 
@@ -64,7 +72,7 @@ When an answer has several files, the list shows them as one project, like **2â€
 
 - File names help, but it works without them. The script looks at what each file asks for and what the others offer.
 - If a later answer only sends the file it changed, that gives a new version of the project with the other files as they were.
-- If an answer only sends a few CSS rules, they are added to the stylesheet. A few lines for a page or a script can't be put in. The preview tells you, and you can ask Venice for the complete file.
+- If an answer only sends a few CSS rules, they are added to the stylesheet. New lines for an `index.ts` that only passes on other files are added, too. Other lines for a page or a script can't be put in. The preview tells you, and you can ask Venice for the complete file.
 - Models that think first often write drafts while they do. Those are at the end of the list, under **Drafts from the thinking**, and never get into a project.
 - **Code** shows all files, and **Copy** copies them with their names.
 - **Save .html** makes one file that works on its own.

@@ -1,12 +1,14 @@
 // Plays the internet for the browser tests. Both browsers send everything through this proxy,
 // so the real venice.ai is never contacted. It answers for Venice, for the sites that previews
-// load their libraries from, and for GitHub Pages, where the page in app/ is.
+// load their libraries from, for GitHub Pages, where the page in app/ is, and for GitHub itself.
 const { execFileSync } = require('child_process');
+const { createHash } = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const os = require('os');
 const path = require('path');
+const { FIRST_LINK } = require('../snippets/links');
 
 const ROOT = path.join(__dirname, '..', '..');
 const MODULES = path.join(ROOT, 'node_modules');
@@ -31,11 +33,48 @@ const VENICE = `<!doctype html>
 // Says that it arrived, and nags like the real one does.
 const TAILWIND = "document.documentElement.dataset.tailwind = 'loaded'; console.warn('cdn.tailwindcss.com should not be used in production.');";
 
+// Programs that have a short link. The first one is on the page's own site. The tests save others,
+// and like the real site, this one doesn't have those right away. GitHub does.
+const OLD = 'snow-globe';
+const programs = new Map([[OLD, FIRST_LINK]]);
+const missing = new Set(); // names that somebody asked for too early
+const REPO = 'keepromancing/venice-sandbox';
+
+function gitHub({ host, pathname, searchParams }, request, send) {
+  if (host === 'raw.githubusercontent.com') {
+    const [, name] = new RegExp(`^/${REPO}/main/app/programs/([\\w-]+)\\.txt$`).exec(pathname) || [];
+    // GitHub remembers for a minute that a file wasn't there. For a test, that's forever.
+    if (!programs.has(name)) missing.add(name);
+    if (!missing.has(name)) return send('text/plain', programs.get(name));
+  }
+  if (host === 'api.github.com' && pathname === `/repos/${REPO}/contents/app/programs`) {
+    const list = Array.from(programs, ([name, text]) => ({ name: `${name}.txt`, sha: createHash('sha1').update(`blob ${text.length}\0${text}`).digest('hex') }));
+    return send('application/json', JSON.stringify(list));
+  }
+  if (host !== 'github.com' || pathname !== `/${REPO}/new/main`) return send();
+  // The form for a new file, and what its button does
+  if (request.method === 'GET') {
+    return send('text/html', `<form method="post"><input name="file" value="${searchParams.get('filename')}"><textarea name="text">${searchParams.get('value') || ''}</textarea><button>Commit changes</button></form>`);
+  }
+  let body = '';
+  request.on('data', (part) => { body += part; }).on('end', () => {
+    const form = new URLSearchParams(body);
+    const [, name] = /^app\/programs\/([\w-]+)\.txt$/.exec(form.get('file')) || [];
+    if (!name || programs.has(name)) return send('text/html', 'A file with the same name already exists.');
+    programs.set(name, form.get('text'));
+    return send('text/html', 'Saved');
+  });
+  return undefined;
+}
+
 function answer(request, response) {
   const { host } = request.headers;
-  const send = (type, body) => response.writeHead(200, { 'content-type': type, 'access-control-allow-origin': '*' }).end(body);
+  const send = (type, body) => response.writeHead(type ? 200 : 404, { 'content-type': type || 'text/plain', 'access-control-allow-origin': '*' }).end(body);
+  if (request.url.length > 8000) return response.writeHead(414).end();
   if (host === 'venice.ai') return send('text/html', VENICE);
   if (host === 'cdn.tailwindcss.com') return send('text/javascript', TAILWIND);
+  if (/(?:^|\.)github(?:usercontent)?\.com$/.test(host)) return gitHub(new URL(request.url, `https://${host}`), request, send);
+  if (host === 'keepromancing.github.io' && request.url === `/venice-sandbox/app/programs/${OLD}.txt`) return send('text/plain', FIRST_LINK);
   const [, own] = /^\/venice-sandbox\/((?:app\/)?[\w.-]*)(?:\?.*)?$/.exec(request.url) || [];
   if (host === 'keepromancing.github.io' && own !== undefined) {
     const file = path.join(ROOT, own.endsWith('/') ? `${own}index.html` : own);
@@ -51,7 +90,7 @@ function answer(request, response) {
       if (installed === version) return send('text/javascript', fs.readFileSync(path.join(folder, file)));
     } catch { /* not here, then */ }
   }
-  return response.writeHead(404).end();
+  return send();
 }
 
 // A certificate that only lives as long as this process. The browsers are told not to mind.
